@@ -37,14 +37,25 @@ class Trainer(_PyQitObject):
     ----------
     max_epochs : int, default 30
     learning_rate : float or dict, default 0.01
-        One rate for every weight, or one per weight group as
-        ``{"quantum": ..., "classical": ...}``, naming exactly the groups
-        ``model.weight_groups()`` has. A pure circuit model has ``"quantum"``
-        only; a hybrid has both.
+        One rate for every weight, or a mapping such as
+        ``{"classical": 0.005, "circuit": 0.05}``. Its keys name layers from
+        ``model.weight_groups()``, the kinds ``"quantum"`` and
+        ``"classical"``, or both. In a pipeline a layer takes its stage's
+        name. A layer's own name wins over its kind, and every layer needs a
+        rate.
     batch_size : int, optional
         Applied to the DataModule at ``setup``, overriding its own setting.
         ``None`` keeps the DataModule's.
-    optimizer : {"adam", "sgd"}, default "adam"
+    optimizer : type or callable, optional
+        An optimizer class or a function. A class must come from the active
+        backend's library, so a ``torch.optim.Optimizer`` subclass on torch or
+        a ``qml.GradientDescentOptimizer`` subclass on pennylane. The loop
+        builds it with the library's defaults at each layer's rate. A function
+        takes the weight groups and returns the optimizer, the same as
+        ``BaseModel.configure_optimizers``. Use one for weight decay or a
+        different optimizer per layer. ``None`` leaves the choice to the
+        model, which trains with Adam unless it overrides
+        ``configure_optimizers``. Choosing in both places raises.
     loss_fn : str or callable, default "mse"
         A name from ``loss_registry()``, or a callable taking ``(preds, y)``.
     callbacks : list of BaseCallback, optional
@@ -82,7 +93,7 @@ class Trainer(_PyQitObject):
         max_epochs: int = 30,
         learning_rate: float | dict = 0.01,
         batch_size: int | None = None,
-        optimizer: str = "adam",
+        optimizer: type | Callable | None = None,
         loss_fn: str | Callable = "mse",
         callbacks: list | None = None,
         verbose: int = 2,

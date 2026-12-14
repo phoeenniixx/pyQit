@@ -171,7 +171,7 @@ class ModelReporter(_BaseReporter):
                 f"{self.max_epochs} epochs | lr={learning_rate}"
             )
 
-    def model_summary(self, model, dm, backend: str, optimizer: str, lr: float) -> None:
+    def model_summary(self, model, dm, backend: str, optimizer, lr: float) -> None:
         """Print the run header, once per fit.
 
         - Nothing when the summary is withheld or ``verbose`` is 0
@@ -186,8 +186,8 @@ class ModelReporter(_BaseReporter):
             Must already be set up; supplies the split sizes.
         backend : str
             Active backend name.
-        optimizer : str
-            Optimizer name, as passed to the Trainer.
+        optimizer : type or callable, optional
+            As passed to the Trainer.
         lr : float
             Learning rate.
         """
@@ -226,7 +226,7 @@ class ModelReporter(_BaseReporter):
                 f"{model.device} ({shots} shots)" if shots else f"{model.device}",
             )
             table.add_row("Diff Method", ", ".join(dict.fromkeys(methods.values())))
-        table.add_row("Optimizer", optimizer.upper())
+        table.add_row("Optimizer", _optimizer_name(model, optimizer))
         table.add_row("Learning Rate", str(lr))
 
         train_samples = len(dm.X_train) if dm.X_train is not None else 0
@@ -320,3 +320,12 @@ class PipelineReporter(_BaseReporter):
 def _obj_name(model, attr: str) -> str:
     obj = getattr(model, attr, None)
     return type(obj).__name__ if obj is not None else "N/A"
+
+
+def _optimizer_name(model, optimizer) -> str:
+    if optimizer is not None:
+        return getattr(optimizer, "__name__", type(optimizer).__name__)
+    own = getattr(type(model), "configure_optimizers", None)
+    if own is not None and own.__qualname__ != "BaseModel.configure_optimizers":
+        return f"{type(model).__name__}.configure_optimizers"
+    return "Adam"

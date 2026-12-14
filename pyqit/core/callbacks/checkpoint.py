@@ -9,6 +9,7 @@ its own object (``DataModule.save``).
 
 import copy
 import os
+import re
 import warnings
 
 import numpy as np
@@ -68,11 +69,25 @@ def _write_checkpoint(path: str, snapshot: dict) -> None:
     for key, series in snapshot["history"].items():
         arrays[f"history/{key}"] = np.asarray(series, dtype=float)
     for group, accumulation in (snapshot["optimizer"] or {}).items():
-        arrays[f"optimizer/{group}/t"] = accumulation["t"]
-        for moment in ("fm", "sm"):
-            for i, value in enumerate(accumulation[moment]):
-                arrays[f"optimizer/{group}/{moment}{i}"] = np.asarray(value)
+        entries = (
+            accumulation.items()
+            if isinstance(accumulation, dict)
+            else enumerate(accumulation)
+        )
+        for name, value in entries:
+            if isinstance(value, (list, tuple)):
+                for i, item in enumerate(value):
+                    arrays[f"optimizer/{group}/{name}/{i}"] = np.asarray(item)
+            else:
+                arrays[f"optimizer/{group}/{name}"] = np.asarray(value)
     np.savez(path, **arrays)
+
+
+def _as_list(entries: dict):
+    """``entries`` as a list if its keys are the indices ``0..n-1``."""
+    if entries and all(k.isdigit() for k in entries):
+        return [entries[str(i)] for i in range(len(entries))]
+    return entries
 
 
 def _read_checkpoint(path: str) -> dict:
@@ -90,14 +105,24 @@ def _read_checkpoint(path: str) -> dict:
     data = np.load(path)
     optimizer = {}
     for key in data.files:
-        if key.startswith("optimizer/") and key.endswith("/t"):
-            group = key[len("optimizer/") : -len("/t")]
-            n = sum(k.startswith(f"optimizer/{group}/fm") for k in data.files)
-            optimizer[group] = {
-                "t": int(data[key]),
-                "fm": [data[f"optimizer/{group}/fm{i}"] for i in range(n)],
-                "sm": [data[f"optimizer/{group}/sm{i}"] for i in range(n)],
-            }
+        if not key.startswith("optimizer/"):
+            continue
+        _, group, *path = key.split("/")
+        legacy = re.fullmatch(r"(fm|sm)(\d+)", path[0])
+        if len(path) == 1 and legacy:
+            path = list(legacy.groups())
+        value = data[key].item() if data[key].ndim == 0 else data[key]
+        entries = optimizer.setdefault(group, {})
+        if len(path) == 1:
+            entries[path[0]] = value
+        else:
+            entries.setdefault(path[0], {})[path[1]] = value
+    optimizer = {
+        group: _as_list(
+            {k: _as_list(v) if isinstance(v, dict) else v for k, v in entries.items()}
+        )
+        for group, entries in optimizer.items()
+    }
     return {
         "weights": {
             k[len("weights/") :]: data[k]

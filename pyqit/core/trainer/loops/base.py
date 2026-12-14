@@ -54,17 +54,61 @@ class BaseTrainingLoop(_PyQitObject):
         self._validate_config()
 
     def _learning_rates(self, model) -> dict:
-        """Learning rate per weight group, from a float or a per-group mapping."""
+        """Learning rate per layer, from a float or a mapping of layers and kinds.
+
+        A mapping may name layers, the kinds ``"quantum"`` and ``"classical"``,
+        or both. A layer's own name wins over its kind.
+        """
         groups = model.weight_groups()
         lr = self.trainer.learning_rate
         if not isinstance(lr, dict):
             return dict.fromkeys(groups, lr)
-        if set(lr) != set(groups):
+        kinds = {g["kind"] for g in groups.values()}
+        unknown = sorted(set(lr) - set(groups) - kinds)
+        if unknown:
             raise ValueError(
-                f"learning_rate names the groups {sorted(lr)}, but the model's "
-                f"weight groups are {sorted(groups)}; name each of those once."
+                f"learning_rate names {unknown}, but this model has no layer or "
+                f"kind by that name. Its layers are {sorted(groups)} and its "
+                f"kinds are {sorted(kinds)}."
             )
-        return {g: lr[g] for g in groups}
+        missing = sorted(
+            n for n, g in groups.items() if n not in lr and g["kind"] not in lr
+        )
+        if missing:
+            raise ValueError(
+                f"learning_rate gives no rate to the layers {missing}. Name each "
+                "layer, or its kind."
+            )
+        return {n: lr.get(n, lr.get(g["kind"])) for n, g in groups.items()}
+
+    def _build_optimizer(self, model):
+        """Build the optimizer from the model's own choice, the Trainer's, or Adam."""
+        weights = model.weights
+        rates = self._learning_rates(model)
+        groups = {
+            name: {
+                "params": [weights[k] for k in group["keys"]],
+                "lr": rates[name],
+                "kind": group["kind"],
+            }
+            for name, group in model.weight_groups().items()
+        }
+        chosen = self.trainer.optimizer
+        configure = getattr(model, "configure_optimizers", None)
+        own = configure(groups) if configure is not None else None
+        if own is not None and chosen is not None:
+            raise ValueError(
+                f"{type(model).__name__}.configure_optimizers and "
+                "Trainer(optimizer=...) both choose an optimizer. Drop one of them."
+            )
+        if own is not None:
+            optimizer = own
+        elif chosen is None or isinstance(chosen, type):
+            optimizer = self._from_class(chosen or self._default_optimizer(), groups)
+        else:
+            optimizer = chosen(groups)
+        self._check_optimizer(optimizer, groups)
+        return optimizer
 
     def _is_set(self, param: str, defaults: dict) -> bool:
         """Whether the user moved ``param`` off its constructor default."""
@@ -76,6 +120,18 @@ class BaseTrainingLoop(_PyQitObject):
         """Raise or warn on Trainer settings this backend cannot honour."""
         defaults = self.trainer.get_param_defaults()
         backend = self.get_tag("backend")
+
+        chosen = self.trainer.optimizer
+        base = self._optimizer_base()
+        is_class = isinstance(chosen, type)
+        if chosen is not None and (
+            not callable(chosen) or (is_class and not issubclass(chosen, base))
+        ):
+            raise ValueError(
+                f"Trainer(optimizer={chosen!r}) cannot run on the {backend!r} "
+                f"backend. Pass a subclass of {base.__module__}.{base.__qualname__}, "
+                "or a function that builds the optimizer from the weight groups."
+            )
 
         for param in self.rejects:
             if self._is_set(param, defaults):
@@ -90,6 +146,22 @@ class BaseTrainingLoop(_PyQitObject):
                     UserWarning,
                     stacklevel=5,
                 )
+
+    @abstractmethod
+    def _default_optimizer(self):
+        """The optimizer class built when nothing chooses one."""
+
+    @abstractmethod
+    def _optimizer_base(self) -> type:
+        """The class every optimizer this backend can run subclasses."""
+
+    @abstractmethod
+    def _from_class(self, cls, groups):
+        """Build ``cls`` over ``groups``, in the shape this loop steps."""
+
+    @abstractmethod
+    def _check_optimizer(self, optimizer, groups) -> None:
+        """Raise unless ``optimizer`` is one this loop can step over ``groups``."""
 
     def _resolve_backend_kwargs(self) -> dict:
         """``backend_kwargs`` after checking it sets no reserved key."""

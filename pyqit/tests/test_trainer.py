@@ -9,7 +9,6 @@ import pytest
 import pyqit
 from pyqit.core.callbacks import BaseCallback, ModelCheckpoint
 from pyqit.core.trainer import Trainer, TrainingHistory
-from pyqit.core.trainer.loops import PennyLaneLoop
 from pyqit.data.datamodule import DataModule
 from pyqit.models.classification.vqc import VQCClassifier
 from pyqit.tests.scenarios import make_scenario
@@ -108,26 +107,6 @@ def test_reported_loss_is_the_mean_over_rows_when_the_last_batch_is_short(backen
     assert trainer.test(model, dm)["test_loss"] == pytest.approx(
         np.mean((probs - dm.y_test.ravel()) ** 2), rel=1e-5
     )
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("name", ["sgd", "SGD"])
-def test_optimizer_name_is_case_insensitive(backend, name):
-    """Trainer stores it verbatim, so each backend must case-fold at use."""
-    _require(backend)
-
-    if backend == "torch":
-        from pyqit.core.adapters.lightning import _LightningModelAdapter
-        from pyqit.core.losses import get_loss_fn
-
-        adapter = _LightningModelAdapter(
-            _model(), {"quantum": 0.1}, name, get_loss_fn("mse", backend="torch")
-        )
-        assert type(adapter.configure_optimizers()).__name__ == "SGD"
-    else:
-        trainer = Trainer(optimizer=name, learning_rate=0.1)
-        optimizer = PennyLaneLoop._make_optimizer(trainer, 0.1)
-        assert type(optimizer).__name__ == "GradientDescentOptimizer"
 
 
 def test_history_tracks_best_on_val_loss_or_train_loss():
@@ -641,7 +620,7 @@ def test_learning_rate_naming_a_group_the_model_lacks_raises():
     """A pure circuit has no classical group to give a rate to."""
     _require("pennylane")
     trainer = Trainer(learning_rate={"quantum": 0.1, "classical": 0.1}, verbose=0)
-    with pytest.raises(ValueError, match="weight groups are \\['quantum'\\]"):
+    with pytest.raises(ValueError, match="names \\['classical'\\]"):
         trainer.fit(_model(), _dm())
 
 

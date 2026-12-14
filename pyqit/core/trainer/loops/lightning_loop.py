@@ -41,6 +41,39 @@ class LightningLoop(BaseTrainingLoop):
 
     DEFAULT_ACCELERATOR = "cpu"
 
+    def _default_optimizer(self):
+        import torch
+
+        return torch.optim.Adam
+
+    def _optimizer_base(self) -> type:
+        import torch
+
+        return torch.optim.Optimizer
+
+    def _from_class(self, cls, groups):
+        return cls(list(groups.values()))
+
+    def _check_optimizer(self, optimizer, groups) -> None:
+        import torch
+
+        if not isinstance(optimizer, torch.optim.Optimizer):
+            raise ValueError(
+                "On the torch backend the optimizer must be one "
+                f"torch.optim.Optimizer over the weight groups. Got {optimizer!r}."
+            )
+        covered = {id(p) for g in optimizer.param_groups for p in g["params"]}
+        missing = sorted(
+            name
+            for name, group in groups.items()
+            if any(id(p) not in covered for p in group["params"])
+        )
+        if missing:
+            raise ValueError(
+                f"The optimizer leaves the layers {missing} out, so they would "
+                "never train. Build it over every group."
+            )
+
     @staticmethod
     def _require_lightning() -> None:
         from skbase.utils.dependencies import _check_soft_dependencies
@@ -79,9 +112,8 @@ class LightningLoop(BaseTrainingLoop):
         loss_func = get_loss_fn(trainer.loss_fn, backend="torch")
         pl_model = _LightningModelAdapter(
             model,
-            self._learning_rates(model),
-            trainer.optimizer,
             loss_func,
+            build_optimizer=lambda: self._build_optimizer(model),
             optimizer_state=state.optimizer_state,
         )
         pl_data = datamodule.to_lightning()
@@ -117,9 +149,7 @@ class LightningLoop(BaseTrainingLoop):
 
         trainer = self.trainer
         loss_func = get_loss_fn(trainer.loss_fn, backend="torch")
-        pl_model = _LightningModelAdapter(
-            model, self._learning_rates(model), trainer.optimizer, loss_func
-        )
+        pl_model = _LightningModelAdapter(model, loss_func)
 
         with _lightning_log_level(logging.WARNING):
             pl_trainer = LightningTrainer(

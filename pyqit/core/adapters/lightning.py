@@ -41,26 +41,23 @@ class _LightningModelAdapter(LightningModule):
     pyqit_model : torch.nn.Module or callable
         The model to wrap. Any ``torch.nn.Module`` in its ``_qnodes`` dict is
         registered as a submodule.
-    learning_rates : dict
-        Learning rate per weight group, keyed like ``model.weight_groups()``;
-        each group becomes a ``torch.optim`` parameter group.
-    optimizer_name : str
-        ``"sgd"`` selects SGD, case-insensitively; anything else selects Adam.
     loss_fn : callable
         Takes ``(preds, y)``. Its ``target_dtype`` tag decides whether targets
         are cast to class indices.
+    build_optimizer : callable, optional
+        Takes no arguments and returns the ``torch.optim.Optimizer``, called
+        when Lightning asks for it. Needed only to train.
     optimizer_state : dict, optional
         A ``torch.optim`` ``state_dict`` loaded into the optimizer when
         Lightning asks for it, so a resumed run keeps its moment estimates.
     """
 
     def __init__(
-        self, pyqit_model, learning_rates, optimizer_name, loss_fn, optimizer_state=None
+        self, pyqit_model, loss_fn, build_optimizer=None, optimizer_state=None
     ):
         super().__init__()
         self.pyqit_model = pyqit_model
-        self.learning_rates = learning_rates
-        self.optimizer_name = optimizer_name
+        self.build_optimizer = build_optimizer
         self.loss_fn = loss_fn
         self.optimizer_state = optimizer_state
         get_tag = getattr(loss_fn, "get_tag", None)
@@ -141,23 +138,10 @@ class _LightningModelAdapter(LightningModule):
         self._eval_step(batch, "test")
 
     def configure_optimizers(self):
-        import torch
-
-        weights = self.pyqit_model.weights
-        param_groups = [
-            {"params": [weights[k] for k in keys], "lr": self.learning_rates[g]}
-            for g, keys in self.pyqit_model.weight_groups().items()
-        ]
-        if not param_groups:
+        if not self.pyqit_model.weights:
             raise ValueError("No parameters found! TorchLayers were not registered.")
 
-        name = self.optimizer_name
-        name = name.lower() if isinstance(name, str) else name
-
-        if name == "sgd":
-            optimizer = torch.optim.SGD(param_groups)
-        else:
-            optimizer = torch.optim.Adam(param_groups)
+        optimizer = self.build_optimizer()
         if self.optimizer_state is not None:
             optimizer.load_state_dict(self.optimizer_state)
         return optimizer

@@ -1,5 +1,6 @@
 """Hand-rolled training loop for the pennylane backend."""
 
+from functools import partial
 import time
 
 import numpy as np
@@ -24,13 +25,36 @@ class PennyLaneLoop(BaseTrainingLoop):
     rejects = ("backend_kwargs",)
     warns = ("logger",)
 
+    def _default_optimizer(self):
+        return partial(qml.AdamOptimizer, beta2=0.999)
+
+    def _optimizer_base(self) -> type:
+        return qml.GradientDescentOptimizer
+
+    def _from_class(self, cls, groups):
+        return {name: cls(group["lr"]) for name, group in groups.items()}
+
+    def _check_optimizer(self, optimizer, groups) -> None:
+        if not (
+            isinstance(optimizer, dict)
+            and set(optimizer) == set(groups)
+            and all(
+                isinstance(o, qml.GradientDescentOptimizer) for o in optimizer.values()
+            )
+        ):
+            raise ValueError(
+                "On the pennylane backend the optimizer must be one "
+                f"qml.GradientDescentOptimizer per layer, keyed {sorted(groups)}. "
+                f"Got {optimizer!r}."
+            )
+
     def fit(self, model, datamodule, state, callbacks: list) -> None:
         """Train ``model`` with a ``qml`` optimizer. See ``BaseTrainingLoop.fit``."""
         trainer = self.trainer
         loss_fn = get_loss_fn(trainer.loss_fn, backend="pennylane")
 
         groups = model.weight_groups()
-        weight_keys = [k for keys in groups.values() for k in keys]
+        weight_keys = [k for group in groups.values() for k in group["keys"]]
 
         train_loader = datamodule.train_loader()
         val_loader = datamodule.val_loader(shuffle=False)
@@ -48,16 +72,13 @@ class PennyLaneLoop(BaseTrainingLoop):
 
         self._emit(callbacks, "on_fit_start", state)
 
-        opts = {
-            g: self._make_optimizer(trainer, lr)
-            for g, lr in self._learning_rates(model).items()
-        }
+        opts = self._build_optimizer(model)
         for g, accumulation in (state.optimizer_state or {}).items():
             if g not in opts or not hasattr(opts[g], "accumulation"):
                 raise ValueError(
-                    f"The optimizer state holds a {g!r} group, but this run "
-                    f"has {sorted(opts)} under {trainer.optimizer!r}. Resume "
-                    "with the model and optimizer that wrote it."
+                    f"The optimizer state holds a {g!r} layer, but this run "
+                    f"trains {sorted(opts)}. Resume with the model and "
+                    "optimizer that wrote it."
                 )
             opts[g].accumulation = accumulation
         state.optimizer = opts
@@ -82,9 +103,9 @@ class PennyLaneLoop(BaseTrainingLoop):
                     if batch_loss is None:
                         batch_loss = batch_cost(*args)
                     stepped, start = [], 0
-                    for g, opt in opts.items():
-                        stop = start + len(groups[g])
-                        stepped += opt.apply_grad(
+                    for g, group in groups.items():
+                        stop = start + len(group["keys"])
+                        stepped += opts[g].apply_grad(
                             grad[start:stop], current_weights[start:stop]
                         )
                         start = stop
@@ -131,20 +152,6 @@ class PennyLaneLoop(BaseTrainingLoop):
         loader = getattr(datamodule, f"{split}_loader")(shuffle=False)
         loss, acc = self._evaluate(model, loader, loss_fn)
         return {f"{split}_loss": loss, f"{split}_acc": acc}
-
-    @staticmethod
-    def _make_optimizer(trainer, stepsize):
-        """The ``qml`` optimizer named by ``trainer.optimizer`` at ``stepsize``.
-
-        The name is case-folded here rather than in ``Trainer.__init__``, which
-        must store its arguments verbatim for skbase's ``get_params``/``clone``.
-        """
-        name = trainer.optimizer
-        name = name.lower() if isinstance(name, str) else name
-        if name == "adam":
-            # should we ask the user about beta2? not sure, hardcoding for now
-            return qml.AdamOptimizer(stepsize=stepsize, beta2=0.999)
-        return qml.GradientDescentOptimizer(stepsize=stepsize)
 
     @staticmethod
     def _evaluate(model, dataloader, loss_fn) -> tuple[float, float]:

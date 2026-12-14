@@ -255,12 +255,22 @@ class QuantumPipeline(BaseMetaObject):
         }
 
     def weight_groups(self) -> dict:
-        """The trainable stages' `weight_groups`, keyed like `weights`."""
+        """The trainable stages' layers, keyed like `weights`.
+
+        A group from a stage with one layer takes the stage's name. A stage
+        with several layers gives each group the name ``"<stage>.<layer>"``.
+        """
         groups = {}
         for name, stage in self.steps:
-            if stage.trainable:
-                for group, keys in stage.model.weight_groups().items():
-                    groups.setdefault(group, []).extend(f"{name}.{k}" for k in keys)
+            if not stage.trainable:
+                continue
+            inner = stage.model.weight_groups()
+            for layer, group in inner.items():
+                label = name if len(inner) == 1 else f"{name}.{layer}"
+                groups[label] = {
+                    "kind": group["kind"],
+                    "keys": [f"{name}.{k}" for k in group["keys"]],
+                }
         return groups
 
     def update_weights(self, flat_weights_dict):
