@@ -53,9 +53,9 @@ class Trainer(_PyQitObject):
         builds it with the library's defaults at each layer's rate. A function
         takes the weight groups and returns the optimizer, the same as
         ``BaseModel.configure_optimizers``. Use one for weight decay or a
-        different optimizer per layer. ``None`` leaves the choice to the
-        model, which trains with Adam unless it overrides
-        ``configure_optimizers``. Choosing in both places raises.
+        different optimizer per layer. It replaces the model's own
+        ``configure_optimizers``. ``None`` leaves the choice to the model,
+        which trains with Adam unless it overrides that method.
     loss_fn : str or callable, default "mse"
         A name from ``loss_registry()``, or a callable taking ``(preds, y)``.
     callbacks : list of BaseCallback, optional

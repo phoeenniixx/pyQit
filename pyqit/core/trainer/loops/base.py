@@ -82,7 +82,7 @@ class BaseTrainingLoop(_PyQitObject):
         return {n: lr.get(n, lr.get(g["kind"])) for n, g in groups.items()}
 
     def _build_optimizer(self, model):
-        """Build the optimizer from the model's own choice, the Trainer's, or Adam."""
+        """Build the Trainer's optimizer, else the model's own, else Adam."""
         weights = model.weights
         rates = self._learning_rates(model)
         groups = {
@@ -94,17 +94,13 @@ class BaseTrainingLoop(_PyQitObject):
             for name, group in model.weight_groups().items()
         }
         chosen = self.trainer.optimizer
-        configure = getattr(model, "configure_optimizers", None)
-        own = configure(groups) if configure is not None else None
-        if own is not None and chosen is not None:
-            raise ValueError(
-                f"{type(model).__name__}.configure_optimizers and "
-                "Trainer(optimizer=...) both choose an optimizer. Drop one of them."
-            )
-        if own is not None:
-            optimizer = own
-        elif chosen is None or isinstance(chosen, type):
-            optimizer = self._from_class(chosen or self._default_optimizer(), groups)
+        if chosen is None:
+            configure = getattr(model, "configure_optimizers", None)
+            optimizer = configure(groups) if configure is not None else None
+            if optimizer is None:
+                optimizer = self._from_class(None, groups)
+        elif isinstance(chosen, type):
+            optimizer = self._from_class(chosen, groups)
         else:
             optimizer = chosen(groups)
         self._check_optimizer(optimizer, groups)
@@ -148,16 +144,12 @@ class BaseTrainingLoop(_PyQitObject):
                 )
 
     @abstractmethod
-    def _default_optimizer(self):
-        """The optimizer class built when nothing chooses one."""
-
-    @abstractmethod
     def _optimizer_base(self) -> type:
         """The class every optimizer this backend can run subclasses."""
 
     @abstractmethod
     def _from_class(self, cls, groups):
-        """Build ``cls`` over ``groups``, in the shape this loop steps."""
+        """Build ``cls`` over ``groups`` in the shape this loop steps, Adam if None."""
 
     @abstractmethod
     def _check_optimizer(self, optimizer, groups) -> None:

@@ -153,9 +153,10 @@ class BaseModel(_PyQitObject):
     def configure_optimizers(self, groups):
         """The optimizer to train this model with, or ``None`` for the default.
 
-        Override it in a model of your own. For a model you did not write, pass
-        the same function as ``Trainer(optimizer=...)``. The default returns
-        ``None``, which trains with Adam on either backend.
+        Override it to give a model its own default optimizer. A user who
+        wants another one passes it as ``Trainer(optimizer=...)``, which
+        replaces this method's choice. The base method returns ``None``, which
+        trains with Adam on either backend.
 
         Parameters
         ----------

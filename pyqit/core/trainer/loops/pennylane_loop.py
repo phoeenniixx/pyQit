@@ -25,13 +25,11 @@ class PennyLaneLoop(BaseTrainingLoop):
     rejects = ("backend_kwargs",)
     warns = ("logger",)
 
-    def _default_optimizer(self):
-        return partial(qml.AdamOptimizer, beta2=0.999)
-
     def _optimizer_base(self) -> type:
         return qml.GradientDescentOptimizer
 
     def _from_class(self, cls, groups):
+        cls = cls or partial(qml.AdamOptimizer, beta2=0.999)
         return {name: cls(group["lr"]) for name, group in groups.items()}
 
     def _check_optimizer(self, optimizer, groups) -> None:

@@ -41,18 +41,15 @@ class LightningLoop(BaseTrainingLoop):
 
     DEFAULT_ACCELERATOR = "cpu"
 
-    def _default_optimizer(self):
-        import torch
-
-        return torch.optim.Adam
-
     def _optimizer_base(self) -> type:
         import torch
 
         return torch.optim.Optimizer
 
     def _from_class(self, cls, groups):
-        return cls(list(groups.values()))
+        import torch
+
+        return (cls or torch.optim.Adam)(list(groups.values()))
 
     def _check_optimizer(self, optimizer, groups) -> None:
         import torch

@@ -9,7 +9,6 @@ its own object (``DataModule.save``).
 
 import copy
 import os
-import re
 import warnings
 
 import numpy as np
@@ -68,26 +67,9 @@ def _write_checkpoint(path: str, snapshot: dict) -> None:
     arrays = {f"weights/{k}": np.asarray(v) for k, v in snapshot["weights"].items()}
     for key, series in snapshot["history"].items():
         arrays[f"history/{key}"] = np.asarray(series, dtype=float)
-    for group, accumulation in (snapshot["optimizer"] or {}).items():
-        entries = (
-            accumulation.items()
-            if isinstance(accumulation, dict)
-            else enumerate(accumulation)
-        )
-        for name, value in entries:
-            if isinstance(value, (list, tuple)):
-                for i, item in enumerate(value):
-                    arrays[f"optimizer/{group}/{name}/{i}"] = np.asarray(item)
-            else:
-                arrays[f"optimizer/{group}/{name}"] = np.asarray(value)
+    if snapshot["optimizer"] is not None:
+        arrays["optimizer"] = np.array(snapshot["optimizer"], dtype=object)
     np.savez(path, **arrays)
-
-
-def _as_list(entries: dict):
-    """``entries`` as a list if its keys are the indices ``0..n-1``."""
-    if entries and all(k.isdigit() for k in entries):
-        return [entries[str(i)] for i in range(len(entries))]
-    return entries
 
 
 def _read_checkpoint(path: str) -> dict:
@@ -102,34 +84,14 @@ def _read_checkpoint(path: str) -> dict:
             "history": data["history"],
         }
 
-    data = np.load(path)
-    optimizer = {}
-    for key in data.files:
-        if not key.startswith("optimizer/"):
-            continue
-        _, group, *path = key.split("/")
-        legacy = re.fullmatch(r"(fm|sm)(\d+)", path[0])
-        if len(path) == 1 and legacy:
-            path = list(legacy.groups())
-        value = data[key].item() if data[key].ndim == 0 else data[key]
-        entries = optimizer.setdefault(group, {})
-        if len(path) == 1:
-            entries[path[0]] = value
-        else:
-            entries.setdefault(path[0], {})[path[1]] = value
-    optimizer = {
-        group: _as_list(
-            {k: _as_list(v) if isinstance(v, dict) else v for k, v in entries.items()}
-        )
-        for group, entries in optimizer.items()
-    }
+    data = np.load(path, allow_pickle=True)
     return {
         "weights": {
             k[len("weights/") :]: data[k]
             for k in data.files
             if k.startswith("weights/")
         },
-        "optimizer": optimizer or None,
+        "optimizer": data["optimizer"].item() if "optimizer" in data.files else None,
         "history": {
             k[len("history/") :]: data[k].tolist()
             for k in data.files
@@ -184,7 +146,8 @@ class ModelCheckpoint(BaseCallback):
         training continues from the next epoch within ``max_epochs``, and its
         optimizer state into the optimizer the loop builds. A file from the
         other backend restores weights and history only, with a warning, since
-        optimizer state does not transfer.
+        optimizer state does not transfer. Loading a file unpickles it on both
+        backends, so resume only from files you trust.
 
     Attributes
     ----------

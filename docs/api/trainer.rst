@@ -42,8 +42,9 @@ the active backend's library, or a function that builds the optimizer from
 the layers. The function receives each layer as
 ``{"params": [...], "lr": ..., "kind": ...}``. On torch it returns one
 optimizer. On pennylane it returns one ``qml`` optimizer per layer, because
-``qml`` optimizers take no parameters. A model of your own can override
-``configure_optimizers`` with the same function instead.
+``qml`` optimizers take no parameters. A model can set its own default by
+overriding ``configure_optimizers`` with the same function. An optimizer
+passed to the Trainer replaces that default.
 
 .. code-block:: python
 
