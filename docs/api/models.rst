@@ -70,6 +70,15 @@ and the DataModule prescales the input for it. A model that takes
 ``embedding_obj``, so the DataModule normalizes the features and leaves them
 unscaled.
 
+Choosing the optimizer
+======================
+
+Every model trains with Adam unless it chooses another optimizer. A model of
+your own sets its default by overriding :meth:`BaseModel.configure_optimizers`,
+which receives the model's layers with their learning rates and returns the
+optimizer. An optimizer passed to the :class:`~pyqit.Trainer` replaces the
+model's default. The :doc:`Trainer page <trainer>` shows both.
+
 Hybrid networks are pipelines
 =============================
 
