@@ -25,15 +25,45 @@ training loop chosen by the active backend.
 ``val_loss``, ``train_acc``, ``val_acc`` and ``epoch_times``, one entry per
 epoch.
 
-``learning_rate`` is one float for every weight, or one per weight group. A
-model sorts its weights into ``"quantum"`` (the QNodes') and ``"classical"``
-(dense layers'), listed by ``model.weight_groups()``, and each group gets its
-own optimizer, so a hybrid can move its circuit angles slower than its dense
-layers. A mapping must name exactly the groups the model has.
+``learning_rate`` is one float for every weight, or a mapping.
+``model.weight_groups()`` lists a model's layers, one per circuit or dense
+layer, each of kind ``"quantum"`` or ``"classical"``. In a pipeline a layer
+takes its stage's name. A mapping can name layers, kinds, or both. A layer's
+own name wins over its kind. A hybrid can therefore move its circuit angles
+slower than its dense layers, or give one stage a rate of its own.
 
 .. code-block:: python
 
    trainer = pyqit.Trainer(learning_rate={"quantum": 0.01, "classical": 0.1})
+   trainer = pyqit.Trainer(learning_rate={"classical": 0.1, "encoder": 0.01})
+
+Training uses Adam by default. To choose another optimizer, pass a class from
+the active backend's library, or a function that builds the optimizer from
+the layers. The function receives each layer as
+``{"params": [...], "lr": ..., "kind": ...}``. On torch it returns one
+optimizer. On pennylane it returns one ``qml`` optimizer per layer, because
+``qml`` optimizers take no parameters. A model can set its own default by
+overriding ``configure_optimizers`` with the same function. An optimizer
+passed to the Trainer replaces that default.
+
+.. code-block:: python
+
+   import pennylane as qml
+   import torch
+
+   trainer = pyqit.Trainer(optimizer=torch.optim.SGD)
+   trainer = pyqit.Trainer(
+       optimizer=lambda groups: torch.optim.AdamW(groups.values(), weight_decay=1e-4)
+   )
+   trainer = pyqit.Trainer(
+       optimizer=lambda groups: {
+           name: qml.MomentumOptimizer(g["lr"], momentum=0.8)
+           for name, g in groups.items()
+       }
+   )
+
+A Trainer that names an optimizer runs on one backend only. The default runs
+on both.
 
 Seeding happens too late for weights
 ====================================

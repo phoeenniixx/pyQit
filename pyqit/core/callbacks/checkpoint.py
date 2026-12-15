@@ -67,11 +67,8 @@ def _write_checkpoint(path: str, snapshot: dict) -> None:
     arrays = {f"weights/{k}": np.asarray(v) for k, v in snapshot["weights"].items()}
     for key, series in snapshot["history"].items():
         arrays[f"history/{key}"] = np.asarray(series, dtype=float)
-    for group, accumulation in (snapshot["optimizer"] or {}).items():
-        arrays[f"optimizer/{group}/t"] = accumulation["t"]
-        for moment in ("fm", "sm"):
-            for i, value in enumerate(accumulation[moment]):
-                arrays[f"optimizer/{group}/{moment}{i}"] = np.asarray(value)
+    if snapshot["optimizer"] is not None:
+        arrays["optimizer"] = np.array(snapshot["optimizer"], dtype=object)
     np.savez(path, **arrays)
 
 
@@ -87,24 +84,14 @@ def _read_checkpoint(path: str) -> dict:
             "history": data["history"],
         }
 
-    data = np.load(path)
-    optimizer = {}
-    for key in data.files:
-        if key.startswith("optimizer/") and key.endswith("/t"):
-            group = key[len("optimizer/") : -len("/t")]
-            n = sum(k.startswith(f"optimizer/{group}/fm") for k in data.files)
-            optimizer[group] = {
-                "t": int(data[key]),
-                "fm": [data[f"optimizer/{group}/fm{i}"] for i in range(n)],
-                "sm": [data[f"optimizer/{group}/sm{i}"] for i in range(n)],
-            }
+    data = np.load(path, allow_pickle=True)
     return {
         "weights": {
             k[len("weights/") :]: data[k]
             for k in data.files
             if k.startswith("weights/")
         },
-        "optimizer": optimizer or None,
+        "optimizer": data["optimizer"].item() if "optimizer" in data.files else None,
         "history": {
             k[len("history/") :]: data[k].tolist()
             for k in data.files
@@ -159,7 +146,8 @@ class ModelCheckpoint(BaseCallback):
         training continues from the next epoch within ``max_epochs``, and its
         optimizer state into the optimizer the loop builds. A file from the
         other backend restores weights and history only, with a warning, since
-        optimizer state does not transfer.
+        optimizer state does not transfer. Loading a file unpickles it on both
+        backends, so resume only from files you trust.
 
     Attributes
     ----------

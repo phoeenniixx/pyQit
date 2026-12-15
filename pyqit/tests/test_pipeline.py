@@ -430,7 +430,15 @@ def test_learning_rate_per_group_moves_only_the_group_it_names(backend):
     pipe = _hybrid()
     before = _weights(pipe)
     groups = pipe.weight_groups()
-    assert set(groups) == {"quantum", "classical"}
+    assert {n: g["kind"] for n, g in groups.items()} == {
+        "pre": "classical",
+        "q": "quantum",
+        "head": "classical",
+    }
+    keys = {
+        kind: [k for g in groups.values() if g["kind"] == kind for k in g["keys"]]
+        for kind in ("quantum", "classical")
+    }
 
     Trainer(
         max_epochs=1,
@@ -440,8 +448,8 @@ def test_learning_rate_per_group_moves_only_the_group_it_names(backend):
     ).fit(pipe, DataModule(X, y, normalize="minmax", split=(0.8, 0.0, 0.2)))
 
     after = _weights(pipe)
-    assert all(np.allclose(before[k], after[k]) for k in groups["quantum"])
-    assert all(not np.allclose(before[k], after[k]) for k in groups["classical"])
+    assert all(np.allclose(before[k], after[k]) for k in keys["quantum"])
+    assert all(not np.allclose(before[k], after[k]) for k in keys["classical"])
 
 
 def _sequences(n_samples=24, steps=3, n_features=2):

@@ -132,20 +132,57 @@ class BaseModel(_PyQitObject):
         return flat_weights
 
     def weight_groups(self) -> dict:
-        """`weights` keys by group, ``"quantum"`` (QNodes) and ``"classical"``.
+        """`weights` keys by layer, each tagged with its kind.
 
-        Empty groups are omitted. The training loops build one optimizer per
-        group, which is what lets ``Trainer(learning_rate={...})`` set a rate
-        per group.
+        One group per registered QNode or dense layer, as
+        ``{layer: {"kind": "quantum" | "classical", "keys": [...]}}``. The
+        training loops give each group its own learning rate, which
+        ``Trainer(learning_rate={...})`` sets by layer name or by kind.
         """
-        classical = {
-            n for n, node in self._qnodes.items() if self._qnode_of(node) is None
-        }
-        groups = {"quantum": [], "classical": []}
+        groups = {}
         for key in self.weights:
-            group = "classical" if key.split(".", 1)[0] in classical else "quantum"
-            groups[group].append(key)
-        return {g: keys for g, keys in groups.items() if keys}
+            layer = key.split(".", 1)[0]
+            kind = (
+                "classical"
+                if self._qnode_of(self._qnodes[layer]) is None
+                else "quantum"
+            )
+            groups.setdefault(layer, {"kind": kind, "keys": []})["keys"].append(key)
+        return groups
+
+    def configure_optimizers(self, groups):
+        """The optimizer to train this model with, or ``None`` for the default.
+
+        Override it to give a model its own default optimizer. A user who
+        wants another one passes it as ``Trainer(optimizer=...)``, which
+        replaces this method's choice. The base method returns ``None``, which
+        trains with Adam on either backend.
+
+        Parameters
+        ----------
+        groups : dict
+            ``{layer: {"params": [...], "lr": float, "kind": str}}``, one entry
+            per ``weight_groups()`` layer, with the rate ``Trainer`` resolved.
+
+        Returns
+        -------
+        torch.optim.Optimizer, dict or None
+            On torch, one optimizer over the groups. On pennylane, one ``qml``
+            optimizer per layer, ``{layer: optimizer}``, since ``qml``
+            optimizers take no parameters.
+
+        Examples
+        --------
+        >>> import pennylane as qml
+        >>> from pyqit.models import VQCClassifier
+        >>> class MomentumVQC(VQCClassifier):
+        ...     def configure_optimizers(self, groups):
+        ...         return {
+        ...             name: qml.MomentumOptimizer(group["lr"], momentum=0.8)
+        ...             for name, group in groups.items()
+        ...         }
+        """
+        return None
 
     def update_weights(self, flat_weights_dict):
         """Write `flat_weights_dict` into the model's own weights.

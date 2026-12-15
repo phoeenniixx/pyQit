@@ -445,8 +445,11 @@ def _resolve_input(datamodule_or_X, y, model):
 
 def _split_weight_keys(model):
     """Flat weight keys split into those of QNodes and those of classical layers."""
-    groups = model.weight_groups()
-    return groups.get("quantum", []), groups.get("classical", [])
+    groups = model.weight_groups().values()
+    return tuple(
+        [k for g in groups if g["kind"] == kind for k in g["keys"]]
+        for kind in ("quantum", "classical")
+    )
 
 
 def _circuit_of(model):
