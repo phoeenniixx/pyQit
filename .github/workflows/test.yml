@@ -145,8 +145,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # pennylane-qiskit pins PennyLane >=0.44, which needs Python >=3.11,
-      # so this runs on one interpreter rather than the matrix.
+      # all_extras covers the plugin across the matrix. This job checks the
+      # qiskit extra installed alone, without torch.
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
