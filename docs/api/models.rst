@@ -149,7 +149,7 @@ and ``check_bp`` then counts the executions it takes.
 
    rehearsal = VQCClassifier(n_qubits=4, diff_method="parameter-shift")
 
-``pip install pyqit[qiskit]`` adds the Qiskit plugin. Its local simulators
+``pip install pyqit[all_extras]`` adds the Qiskit plugin. Its local simulators
 sample even at ``shots=None``, where they run 1024 shots, so expect
 parameter-shift and shot noise there. No real QPU has been run against pyqit
 yet.
