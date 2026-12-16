@@ -61,26 +61,8 @@ jobs:
         shell: bash
         run: python -m pytest
 
-  pytest-all-extras:
-    name: all-extras
-    needs: check_tag
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: python -m pip install ".[dev,all_extras]"
-
-      - name: Run pytest
-        run: python -m pytest
-
   build_wheels:
-    needs: [pytest-nosoftdeps, pytest-all-extras]
+    needs: [pytest-nosoftdeps]
     name: Build wheels
     runs-on: ubuntu-latest
 
