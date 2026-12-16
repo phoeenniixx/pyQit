@@ -142,9 +142,25 @@ class Trainer(_PyQitObject):
             Per-epoch losses, accuracies and timings; for a pipeline, one
             ``TrainingHistory`` per trained stage keyed by stage name.
         """
+        self._check_backends(model, datamodule)
         if isinstance(model, BaseMetaObject):
             return model._fit(datamodule, self)
         return self._fit_model(model, datamodule)
+
+    def _check_backends(self, model, datamodule: DataModule) -> None:
+        found = {"Trainer": self.backend, "DataModule": datamodule._backend}
+        steps = getattr(model, "steps", None)
+        if steps is None:
+            found[type(model).__name__] = model.backend
+        else:
+            found.update({name: stage.model.backend for name, stage in steps})
+        if len(set(found.values())) > 1:
+            built = ", ".join(f"{name} under {b!r}" for name, b in found.items())
+            raise RuntimeError(
+                f"These objects were built under different backends: {built}. "
+                "Each one reads the backend when it is built, so call "
+                "pyqit.set_backend before building any of them."
+            )
 
     def _fit_model(
         self, model, datamodule: DataModule, show_summary: bool = True
@@ -219,6 +235,7 @@ class Trainer(_PyQitObject):
 
     def _evaluate(self, model, datamodule: DataModule, split: str) -> dict:
         """Score one split. Raises rather than falling back like ``predict``."""
+        self._check_backends(model, datamodule)
         loop = self._loop(show_summary=False)
         self._setup_data(model, datamodule, stage=split)
         if getattr(datamodule, f"X_{split}") is None:
@@ -261,6 +278,7 @@ class Trainer(_PyQitObject):
         numpy.ndarray or torch.Tensor
             Predictions for every sample in the chosen split.
         """
+        self._check_backends(model, datamodule)
         self._setup_data(model, datamodule, stage="predict")
 
         loader = self._predict_loader(datamodule)

@@ -11,6 +11,7 @@ from pyqit.core.config import get_backend
 from pyqit.data.utils import (
     _apply_prescale,
     _as_2d,
+    _as_targets,
     _compose,
     _is_torch_transform,
     _make_torch_loader,
@@ -90,8 +91,9 @@ class DataModule:
         self._validate(normalize, split)
 
         self.X_raw = _as_2d(X)
-        self.y_raw = np.asarray(y, dtype=np.float64)
+        self.y_raw = _as_targets(y, len(self.X_raw))
         self._x_ndim = self.X_raw.ndim
+        self._x_shape = self.X_raw.shape[1:]
 
         self.name = name
         self.normalize = normalize
@@ -109,11 +111,12 @@ class DataModule:
 
         self._backend = get_backend()
         self._normalizer = None
-        self._numpy_transform = None
         self._torch_transform = None
         self._X_train = self._y_train = None
         self._X_val = self._y_val = None
         self._X_test = self._y_test = None
+        self._split_idx = None
+        self._predict_only = False
         self._is_setup = False
 
     @staticmethod
@@ -217,10 +220,13 @@ class DataModule:
         encoder: type | None = None,
         force: bool = False,
     ) -> "DataModule":
-        """Split, normalize, and prescale. Idempotent unless `force=True`.
+        """Split, normalize, and prescale.
 
         `Trainer.fit`/`.predict` call this for you, passing `n_qubits` and
         `encoder` from the model so quantum prescaling is never skipped.
+        A second call returns at once, unless it passes another `encoder` or
+        `n_qubits`, or fits a DataModule set up only for prediction. Then the
+        data is prescaled again for the new model, over the same split.
 
         Parameters
         ----------
@@ -235,7 +241,8 @@ class DataModule:
         encoder : type, optional
             Embedding class. Same persistence as `n_qubits`.
         force : bool, default False
-            Redo the split even if already set up.
+            Redo everything, the split included. With ``seed=None`` the new
+            split differs.
 
         Returns
         -------
@@ -245,13 +252,15 @@ class DataModule:
         if batch_size is not None:
             self.batch_size = batch_size
 
-        if self._is_setup and not force:
+        if self._is_setup and not force and not self._stale(stage, encoder, n_qubits):
             return self
 
         if encoder is not None:
             self.encoder = encoder
         if n_qubits is not None:
             self.n_qubits = n_qubits
+        keep_split = self._is_setup and not self._predict_only and not force
+        self._predict_only = stage == "predict" and not keep_split
 
         fns = self.transform if isinstance(self.transform, list) else [self.transform]
         fns = [fn for fn in fns if fn is not None]
@@ -261,15 +270,18 @@ class DataModule:
             raise RuntimeError(
                 f"Torch transform(s) {names} cannot be used with backend='pennylane'."
             )
-        self._numpy_transform = _compose(
-            [fn for fn in fns if not _is_torch_transform(fn)]
-        )
+        numpy_transform = _compose([fn for fn in fns if not _is_torch_transform(fn)])
         self._torch_transform = _compose(torch_fns)
 
-        if stage == "predict":
+        if self._predict_only:
             Xs, ys = [None, None, self.X_raw], [None, None, self.y_raw]
         else:
-            Xs, ys = self._do_split()
+            if not keep_split:
+                self._split_idx = self._split_indices()
+            i_tr, i_va, i_te = self._split_idx
+            X, y = self.X_raw, self.y_raw
+            Xs = [X[i_tr]] + [X[i] if len(i) else None for i in (i_va, i_te)]
+            ys = [y[i_tr]] + [y[i] if len(i) else None for i in (i_va, i_te)]
 
         if self.normalize is not None:
             if Xs[0] is not None:
@@ -284,9 +296,8 @@ class DataModule:
                 raise RuntimeError("Prescaling requires n_qubits.")
             Xs = _map_present(lambda X: _apply_prescale(X, prescale, self.n_qubits), Xs)
 
-        if self._numpy_transform is not None and self._backend == "torch":
-            t = self._numpy_transform
-            Xs = _map_present(lambda X: np.stack([t(x) for x in X]), Xs)
+        if numpy_transform is not None:
+            Xs = _map_present(lambda X: np.stack([numpy_transform(x) for x in X]), Xs)
 
         self._X_train, self._X_val, self._X_test = Xs
         self._y_train, self._y_val, self._y_test = ys
@@ -299,6 +310,11 @@ class DataModule:
         ``shuffle`` and ``drop_last`` default to this DataModule's own settings.
         """
         self._assert_setup("train_loader")
+        if self._X_train is None or len(self._X_train) == 0:
+            raise ValueError(
+                f"This DataModule has no training rows with split={self.split}. "
+                "Give the train fraction enough for at least one row."
+            )
         return self._make_loader(
             self._X_train,
             self._y_train,
@@ -336,7 +352,6 @@ class DataModule:
             self.batch_size,
             shuffle,
             seed=self.seed,
-            transform=self._numpy_transform,
             drop_last=drop_last,
         )
 
@@ -446,7 +461,6 @@ class DataModule:
             setattr(self, k, v)
         self._is_setup = False
         self._normalizer = None
-        self._numpy_transform = None
         self._torch_transform = None
         return self
 
@@ -470,23 +484,26 @@ class DataModule:
                 f"Or call dm.setup() manually."
             )
 
-    def _do_split(self):
+    def _stale(self, stage, encoder, n_qubits):
+        if self.X_raw is None:
+            return False
+        return (
+            (encoder is not None and encoder is not self.encoder)
+            or (n_qubits is not None and n_qubits != self.n_qubits)
+            or (self._predict_only and stage != "predict")
+        )
+
+    def _split_indices(self):
         n = len(self.X_raw)
         train, val, test = self.split
 
         if self.stratify:
-            i_tr, i_va, i_te = self._stratified_indices(n, val, test)
-        else:
-            idx = np.random.default_rng(self.seed).permutation(n)
-            n_tr, n_va = int(n * train), int(n * val)
-            if test <= 0:
-                n_tr, n_va = (n_tr, n - n_tr) if val > 0 else (n, 0)
-            i_tr, i_va, i_te = np.split(idx, [n_tr, n_tr + n_va])
-
-        X, y = self.X_raw, self.y_raw
-        Xs = [X[i_tr]] + [X[i] if len(i) else None for i in (i_va, i_te)]
-        ys = [y[i_tr]] + [y[i] if len(i) else None for i in (i_va, i_te)]
-        return Xs, ys
+            return self._stratified_indices(n, val, test)
+        idx = np.random.default_rng(self.seed).permutation(n)
+        n_tr, n_va = int(n * train), int(n * val)
+        if test <= 0:
+            n_tr, n_va = (n_tr, n - n_tr) if val > 0 else (n, 0)
+        return np.split(idx, [n_tr, n_tr + n_va])
 
     def _stratified_indices(self, n, val, test):
         from sklearn.model_selection import train_test_split
@@ -520,6 +537,7 @@ class DataModule:
         new_dm = copy.copy(self)
         new_dm._normalizer = copy.deepcopy(self._normalizer)
         new_dm.X_raw = new_dm.y_raw = None
+        new_dm._split_idx = None
         new_dm._X_train = new_dm._y_train = None
         new_dm._X_val = new_dm._y_val = None
         new_dm._X_test = new_dm._y_test = None
@@ -559,6 +577,14 @@ class DataModule:
                 f"X has {X.ndim} axes, but this DataModule was built from "
                 f"{self._x_ndim} axes. Keep the sample axis first and the same "
                 "axes after it; a single sample needs a sample axis of length 1."
+            )
+        shape = getattr(self, "_x_shape", X.shape[1:])
+        if X.shape[1:] != shape:
+            raise ValueError(
+                f"Each row of X has shape {X.shape[1:]}, but this DataModule was "
+                f"built from rows of shape {shape}. A narrower row would be "
+                "zero-padded. A single sample needs a sample axis of length 1, "
+                "as in X[None]."
             )
         return X
 
@@ -618,7 +644,7 @@ class DataModule:
         if y is None:
             return dm.for_prediction(X)
         dm.X_raw = dm._new_rows(X)
-        dm.y_raw = np.asarray(y, dtype=np.float64)
+        dm.y_raw = _as_targets(y, len(dm.X_raw))
         return dm
 
     def _map_features(self, fn) -> "DataModule":

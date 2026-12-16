@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from functools import partial
 
 import numpy as np
 import pennylane as qml
@@ -9,7 +10,24 @@ from pyqit.core.config import _torch_dtype
 def _as_2d(X):
     X = np.asarray(X)
     X = X.astype(np.complex128 if np.iscomplexobj(X) else np.float64)
+    bad = np.count_nonzero(~np.isfinite(X))
+    if bad:
+        raise ValueError(
+            f"X holds {bad} NaN or infinite values. Training on them gives a NaN "
+            "loss. Drop or impute those rows first."
+        )
     return X.reshape(-1, 1) if X.ndim == 1 else X
+
+
+def _as_targets(y, n_rows):
+    y = np.asarray(y, dtype=np.float64)
+    if len(y) != n_rows:
+        raise ValueError(
+            f"X has {n_rows} rows but y has {len(y)}. Each row needs one target."
+        )
+    if not np.isfinite(y).all():
+        raise ValueError("y holds NaN or infinite values. Drop those rows first.")
+    return y
 
 
 def _is_torch_transform(fn) -> bool:
@@ -23,28 +41,25 @@ def _map_present(fn, arrays):
     return [None if a is None else fn(a) for a in arrays]
 
 
+def _apply_in_turn(fns, x):
+    for fn in fns:
+        x = fn(x)
+    return x
+
+
 def _compose(fns: list) -> Callable | None:
     if not fns:
         return None
     if len(fns) == 1:
         return fns[0]
-
-    def _chained(x):
-        for fn in fns:
-            x = fn(x)
-        return x
-
-    return _chained
+    return partial(_apply_in_turn, fns)
 
 
 class _NumpyLoader:
-    def __init__(
-        self, X, y, batch_size, shuffle, seed=None, transform=None, drop_last=False
-    ):
+    def __init__(self, X, y, batch_size, shuffle, seed=None, drop_last=False):
         self.X, self.y = X, y
         self.batch_size = batch_size
         self.shuffle = shuffle
-        self.transform = transform
         self.drop_last = drop_last
         self._rng = np.random.default_rng(seed)
 
@@ -55,10 +70,7 @@ class _NumpyLoader:
             idx = idx[: n - n % self.batch_size]
         for start in range(0, len(idx), self.batch_size):
             b = idx[start : start + self.batch_size]
-            Xb = self.X[b]
-            if self.transform is not None:
-                Xb = np.stack([self.transform(x) for x in Xb])
-            yield Xb, self.y[b]
+            yield self.X[b], self.y[b]
 
     def __len__(self):
         if self.drop_last:
@@ -66,10 +78,9 @@ class _NumpyLoader:
         return int(np.ceil(len(self.X) / self.batch_size))
 
     def __repr__(self):
-        t = f", transform={self.transform!r}" if self.transform else ""
         return (
             f"_NumpyLoader(n={len(self.X)}, batch_size={self.batch_size}, "
-            f"shuffle={self.shuffle}{t})"
+            f"shuffle={self.shuffle})"
         )
 
 
@@ -83,44 +94,48 @@ def _make_torch_loader(
     drop_last=False,
     seed=None,
 ):
-    import torch
-    from torch.utils.data import DataLoader, Dataset, Sampler
-
-    class _DS(Dataset):
-        def __init__(self, X, y):
-            dtype = _torch_dtype()
-            self.X = torch.as_tensor(
-                X, dtype=dtype.to_complex() if np.iscomplexobj(X) else dtype
-            )
-            self.y = torch.as_tensor(y, dtype=_torch_dtype())
-
-        def __len__(self):
-            return len(self.X)
-
-        def __getitem__(self, i):
-            x = self.X[i]
-            if tensor_transform is not None:
-                x = tensor_transform(x)
-            return x, self.y[i]
-
-    class _NumpyOrder(Sampler):
-        def __init__(self, n):
-            self.n = n
-            self._rng = np.random.default_rng(seed)
-
-        def __iter__(self):
-            return iter(self._rng.permutation(self.n).tolist())
-
-        def __len__(self):
-            return self.n
+    from torch.utils.data import DataLoader
 
     return DataLoader(
-        _DS(X, y),
+        _TensorRows(X, y, tensor_transform),
         batch_size=batch_size,
-        sampler=_NumpyOrder(len(X)) if shuffle else None,
+        sampler=_NumpyOrder(len(X), seed) if shuffle else None,
         num_workers=num_workers,
         drop_last=drop_last,
     )
+
+
+class _TensorRows:
+    def __init__(self, X, y, transform=None):
+        import torch
+
+        dtype = _torch_dtype()
+        self.X = torch.as_tensor(
+            X, dtype=dtype.to_complex() if np.iscomplexobj(X) else dtype
+        )
+        self.y = torch.as_tensor(y, dtype=dtype)
+        self.transform = transform
+
+    def __len__(self):
+        return len(self.X)
+
+    def __getitem__(self, i):
+        x = self.X[i]
+        if self.transform is not None:
+            x = self.transform(x)
+        return x, self.y[i]
+
+
+class _NumpyOrder:
+    def __init__(self, n, seed):
+        self.n = n
+        self._rng = np.random.default_rng(seed)
+
+    def __iter__(self):
+        return iter(self._rng.permutation(self.n).tolist())
+
+    def __len__(self):
+        return self.n
 
 
 def _unit_rows(X, ord=2):
