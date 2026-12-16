@@ -10,7 +10,7 @@ class RealAmplitudesAnsatz(BaseAnsatz):
     The hardware-efficient ansatz of Kandala et al. 2017 (Nature) as Qiskit's
     circuit library builds it, and the default ansatz of Qiskit ML's `VQC`.
     The circuit is Qiskit's own, converted through the `pennylane-qiskit`
-    plugin, so it needs the `qiskit` extra and Python 3.11 or newer.
+    plugin, which `all_extras` installs.
 
     The weights are Qiskit's flat parameter vector, `weights`, of shape
     `(n_qubits * (n_layers + 1),)`. With `skip_final_rotation_layer` it is
@@ -60,7 +60,8 @@ class RealAmplitudesAnsatz(BaseAnsatz):
             raise ImportError(
                 f"{type(self).__name__} wraps Qiskit's circuit through the "
                 "pennylane-qiskit plugin, which is not installed. Install it with "
-                "`pip install pyqit[qiskit]`"
+                "`pip install pyqit[all_extras]`, or `pip install pennylane-qiskit` "
+                "for the plugin without torch."
             )
         from qiskit.circuit import library
 

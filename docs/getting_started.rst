@@ -9,15 +9,14 @@ Installation
 
    pip install pyqit                 # pennylane and numpy
    pip install "pyqit[pytorch]"      # adds torch and pytorch lightning
-   pip install "pyqit[all_extras]"   # adds matplotlib and rich as well
-   pip install "pyqit[qiskit]"       # adds the PennyLane-Qiskit plugin
+   pip install "pyqit[all_extras]"   # adds matplotlib, rich and the Qiskit plugin as well
 
 With uv, ``uv add pyqit`` or ``uv pip install "pyqit[pytorch]"`` takes the same
 extras. There is no conda package. Inside a conda environment, use pip.
 
-``all_extras`` covers torch, lightning, matplotlib and rich. The Qiskit plugin
-is not part of it, because it needs Python 3.11 or newer. Install it through
-the ``qiskit`` extra on its own.
+``all_extras`` covers torch, lightning, matplotlib, rich and the
+PennyLane-Qiskit plugin. For the plugin without torch, install
+``pennylane-qiskit`` next to ``pyqit``.
 
 PyQit needs Python 3.11 or newer.
 
