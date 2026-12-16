@@ -441,3 +441,78 @@ def test_bp_check_on_state_rows_matches_the_features_that_prepared_them(backend)
     assert variance[AmplitudeEmbedding] == pytest.approx(
         variance[AngleEmbedding], rel=1e-8
     )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_second_model_on_one_datamodule_gets_its_own_prescaling(backend):
+    """setup returned early, so an amplitude model trained on angle-scaled rows."""
+    _require(backend)
+    X, y = _data(n_samples=20)
+    dm = DataModule(X, y, seed=None)
+    Trainer(max_epochs=1, verbose=0).fit(_model(), dm)
+    test_rows = dm.X_test / np.pi
+
+    amplitude = VQCClassifier(n_qubits=2, n_layers=1, encoder=AmplitudeEmbedding)
+    seen = _record_inputs(amplitude)
+    Trainer(max_epochs=1, verbose=0).fit(amplitude, dm)
+
+    np.testing.assert_allclose(np.linalg.norm(np.concatenate(seen), axis=1), 1.0)
+    np.testing.assert_allclose(
+        dm.X_test[:, :2],
+        test_rows / np.linalg.norm(test_rows, axis=1, keepdims=True),
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_fitting_after_predicting_on_a_fresh_datamodule_trains(backend):
+    """Predicting set it up with no train split, and fit was handed None."""
+    _require(backend)
+    X, y = _data(n_samples=20)
+    model, dm = _model(), DataModule(X, y)
+    Trainer(verbose=0).predict(model, dm)
+
+    history = Trainer(max_epochs=1, verbose=0).fit(model, dm)
+
+    assert len(dm.X_train) == 14
+    assert len(history.train_loss) == 1
+
+
+def _reverse(x):
+    return x[::-1].copy()
+
+
+def _halve(x):
+    return x / 2
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_numpy_transform_reaches_the_model_as_the_splits_show_it(backend):
+    """Pennylane applied it per batch, so X_val and check_bp never saw it."""
+    _require(backend)
+    X, y = _data(n_samples=20)
+    model, dm = _model(), DataModule(X, y, transform=_reverse)
+    seen = _record_inputs(model)
+    Trainer(max_epochs=1, verbose=0).fit(model, dm)
+
+    plain = DataModule(X, y).setup(n_qubits=2, encoder=AngleEmbedding)
+    np.testing.assert_allclose(dm.X_val, plain.X_val[:, ::-1])
+    reversed_rows = np.concatenate([plain.X_train, plain.X_val])[:, ::-1]
+    assert {tuple(r) for r in np.round(np.concatenate(seen), 10)} <= {
+        tuple(r) for r in np.round(reversed_rows, 10)
+    }
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_saved_transform_list_predicts_like_the_original(backend, tmp_path):
+    """Composing a list made a closure, which pickle refused."""
+    _require(backend)
+    X, y = _data(n_samples=20)
+    model, dm = _model(), DataModule(X, y, transform=[_reverse, _halve])
+    Trainer(max_epochs=1, verbose=0).fit(model, dm)
+
+    loaded = DataModule.load(dm.save(str(tmp_path / "dm.pkl")), X[:5])
+
+    np.testing.assert_allclose(
+        _to_numpy(Trainer(verbose=0).predict(model, loaded)),
+        _to_numpy(Trainer(verbose=0).predict(model, dm.for_prediction(X[:5]))),
+    )
