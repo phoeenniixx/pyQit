@@ -140,7 +140,6 @@ jobs:
 
   pytest-all-extras:
     name: Run pytest
-    needs: pytest-nosoftdeps
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
