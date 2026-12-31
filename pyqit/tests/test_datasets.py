@@ -26,43 +26,39 @@ BOWLES = [
 SIZED = BOWLES + [make_ad_hoc]
 
 
+def _assert_trains(X, y, model_cls, batch_size=8, loss_fn="mse", **model_kwargs):
+    """The one-import workflow: wrap a set in a DataModule and fit a model."""
+    pyqit.set_seed(0)
+    model = model_cls(n_layers=1, **model_kwargs)
+    dm = DataModule(X, y, normalize="minmax", batch_size=batch_size)
+    history = Trainer(max_epochs=1, loss_fn=loss_fn, verbose=0).fit(model, dm)
+    assert np.isfinite(history.train_loss[-1])
+
+
 @pytest.mark.parametrize("make", SIZED + [make_moons, make_circles])
 def test_a_generated_binary_set_trains_through_the_trainer(make):
-    """The one-import workflow: generate, wrap in a DataModule, fit."""
     kwargs = {"n_features": 2} if make in SIZED else {}
-    X, y = make(n_samples=16, seed=0, **kwargs)
-    pyqit.set_seed(0)
-    model = VQCClassifier(n_qubits=2, n_layers=1, n_classes=2)
-    dm = DataModule(X, y, normalize="minmax", batch_size=8)
-    history = Trainer(max_epochs=1, verbose=0).fit(model, dm)
-    assert np.isfinite(history.train_loss[-1])
+    _assert_trains(*make(n_samples=16, seed=0, **kwargs), VQCClassifier, n_qubits=2)
 
 
 def test_iris_trains_a_three_class_model():
-    X, y = load_iris()
-    pyqit.set_seed(0)
-    model = VQCClassifier(n_qubits=4, n_layers=1, n_classes=3)
-    dm = DataModule(X, y, normalize="minmax", batch_size=32)
-    trainer = Trainer(max_epochs=1, loss_fn="cross_entropy", verbose=0)
-    history = trainer.fit(model, dm)
-    assert np.isfinite(history.train_loss[-1])
+    _assert_trains(
+        *load_iris(),
+        VQCClassifier,
+        batch_size=32,
+        loss_fn="cross_entropy",
+        n_qubits=4,
+        n_classes=3,
+    )
 
 
 def test_sine_trains_the_regressor():
-    X, y = make_sine(n_samples=16)
-    pyqit.set_seed(0)
-    dm = DataModule(X, y, normalize="minmax", batch_size=8)
-    history = Trainer(max_epochs=1, verbose=0).fit(VQCRegressor(n_qubits=1), dm)
-    assert np.isfinite(history.train_loss[-1])
+    _assert_trains(*make_sine(n_samples=16), VQCRegressor, n_qubits=1)
 
 
 def test_bars_and_stripes_images_train_through_the_trainer():
     X, y = make_bars_and_stripes(n_samples=16, height=2, width=2, seed=0)
-    pyqit.set_seed(0)
-    model = VQCClassifier(n_qubits=4, n_layers=1, n_classes=2)
-    dm = DataModule(X, y, normalize="minmax", batch_size=8)
-    history = Trainer(max_epochs=1, verbose=0).fit(model, dm)
-    assert np.isfinite(history.train_loss[-1])
+    _assert_trains(X, y, VQCClassifier, n_qubits=4)
 
 
 def test_noiseless_bars_and_stripes_are_constant_along_the_labelled_axis():

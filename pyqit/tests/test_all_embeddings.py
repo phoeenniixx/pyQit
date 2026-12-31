@@ -1,7 +1,6 @@
 import pennylane as qml
 from pennylane import numpy as np
 import pytest
-from skbase.utils.dependencies import _check_soft_dependencies
 
 from pyqit.tests._fixture_generators import BaseFixtureGenerator
 from pyqit.tests.scenarios import _generate_embedding_data
@@ -39,11 +38,7 @@ class TestAllEmbeddings(BaseFixtureGenerator):
 
     def test_forward_execution_torch(self, object_instance):
         """Verifies the embedding integrates cleanly with the PyTorch interface."""
-
-        if not _check_soft_dependencies("torch", severity="none"):
-            pytest.skip("PyTorch is not installed. Skipping torch execution test.")
-
-        import torch
+        torch = pytest.importorskip("torch")
 
         scenario = _generate_embedding_data(object_instance)
         dev = qml.device("default.qubit", wires=object_instance.n_qubits)

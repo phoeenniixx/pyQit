@@ -252,7 +252,7 @@ class ZZFeatureMap(BaseEmbedding):
                         * (qml.numpy.pi - inputs[..., i])
                         * (qml.numpy.pi - inputs[..., j])
                     )
-                    qml.MultiRZ(phase, wires=[i, j])
+                    qml.IsingZZ(phase, wires=[i, j])
 
     @classmethod
     def get_test_params(cls):

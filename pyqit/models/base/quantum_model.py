@@ -8,6 +8,23 @@ from pyqit.core.config import _torch_dtype
 from pyqit.models.base.base import BaseModel
 
 
+@qml.transform
+def _expand_trainable_batch(tape, device, diff_method):
+    """Split a batched tape into one per row where its gradient rule needs it."""
+    if diff_method == "best":
+        config = qml.devices.ExecutionConfig(gradient_method="best")
+        batches = device.supports_derivatives(config, tape)
+    else:
+        batches = diff_method in ("backprop", "adjoint", "device")
+
+    if not batches and any(
+        op.batch_size is not None and any(map(qml.math.requires_grad, op.data))
+        for op in tape.operations
+    ):
+        return qml.transforms.broadcast_expand(tape)
+    return (tape,), lambda results: results[0]
+
+
 class BaseQuantumModel(BaseModel):
     """Base class wiring a PennyLane QNode into either backend.
 
@@ -98,6 +115,9 @@ class BaseQuantumModel(BaseModel):
         """
         if weights is None:
             weights = self.init_weights(weight_shapes)
+        qnode = _expand_trainable_batch(
+            qnode, device=qnode.device, diff_method=qnode.diff_method
+        )
         if self.backend == "torch" and _check_soft_dependencies(
             ["torch"], severity="none"
         ):

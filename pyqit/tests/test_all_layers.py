@@ -8,7 +8,8 @@ from pyqit.data.datamodule import DataModule
 from pyqit.models.layers import DenseClassifier
 from pyqit.tests._fixture_generators import BaseFixtureGenerator
 from pyqit.tests.scenarios import make_scenario
-from pyqit.tests.test_trainer import BACKENDS, _require, _to_numpy
+from pyqit.tests.utils import BACKENDS, _require
+from pyqit.utils.utils import _snapshot_weights, _to_numpy
 
 
 class TestAllLayers(BaseFixtureGenerator):
@@ -24,7 +25,7 @@ class TestAllLayers(BaseFixtureGenerator):
         n_in = getattr(layer, "n_features", getattr(layer, "n_qubits", None))
         n_out = getattr(layer, "n_out", getattr(layer, "n_qubits", None))
         scenario = make_scenario(n_samples=16, n_features=n_in, seed=0)
-        before = {k: np.array(_to_numpy(v)) for k, v in layer.weights.items()}
+        before = _snapshot_weights(layer)
         pipe = QuantumPipeline([layer, DenseClassifier(n_out)], fit_mode="joint")
 
         Trainer(max_epochs=1, learning_rate=0.1, verbose=0).fit(
