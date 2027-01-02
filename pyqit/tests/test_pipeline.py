@@ -1,4 +1,5 @@
 import copy
+from functools import partial
 
 import numpy as np
 import pennylane as qml
@@ -6,40 +7,48 @@ import pytest
 
 import pyqit
 from pyqit.ansatzes import CNOTLadderAnsatz
-from pyqit.core.embeddings import AmplitudeEmbedding, HadamardAngleEmbedding
+from pyqit.core.embeddings import (
+    AmplitudeEmbedding,
+    HadamardAngleEmbedding,
+    ZZFeatureMap,
+)
 from pyqit.core.pipeline import PipelineStage, QuantumPipeline
 from pyqit.core.trainer import Trainer
 from pyqit.data.datamodule import DataModule
+from pyqit.models import (
+    DataReuploadingClassifier,
+    DressedQuantumClassifier,
+    VQCRegressor,
+)
 from pyqit.models.classification.vqc import VQCClassifier
 from pyqit.models.layers import DenseClassifier, DenseLayer, QuantumLayer
-from pyqit.tests.scenarios import make_scenario
-from pyqit.tests.test_datamodule import _record_inputs
-from pyqit.tests.test_trainer import BACKENDS, _mse_gradient, _require, _to_numpy
-
-
-def _data(n_samples=20, n_features=2):
-    scenario = make_scenario(n_samples=n_samples, n_features=n_features, seed=0)
-    return scenario["X"], scenario["y"]
+from pyqit.tests.utils import (
+    BACKENDS,
+    _as_input,
+    _data,
+    _mse_gradient,
+    _record_inputs,
+    _require,
+    _rows,
+)
+from pyqit.utils.diagnostic import check_barren_plateau
+from pyqit.utils.utils import _qnode_of, _snapshot_weights, _to_numpy
 
 
 def _vqc(n_qubits=2, **kwargs):
     return VQCClassifier(n_qubits=n_qubits, n_layers=1, **kwargs)
 
 
-def _as_input(X, backend):
-    if backend != "torch":
-        return X
-    import torch
-
-    return torch.as_tensor(X, dtype=torch.float32)
+def _dressed(**kwargs):
+    return DressedQuantumClassifier(n_features=3, n_qubits=2, n_layers=2, **kwargs)
 
 
-def _weights(model):
-    return {k: np.array(_to_numpy(v)) for k, v in model.weights.items()}
+def _reuploading(**kwargs):
+    return DataReuploadingClassifier(n_features=3, n_qubits=2, n_layers=2, **kwargs)
 
 
 def _changed(before, model):
-    after = _weights(model)
+    after = _snapshot_weights(model)
     return any(not np.allclose(before[k], after[k]) for k in before)
 
 
@@ -47,15 +56,18 @@ def _trainer(**kwargs):
     return Trainer(max_epochs=1, verbose=0, **kwargs)
 
 
-def _hybrid(n_features=3, **quantum_stage):
+def _hybrid(n_features=3, trainable=True, passthrough=False, **circuit):
     """Dense, circuit, dense: the hybrid network, as three jointly trained stages."""
     return QuantumPipeline(
         [
             ("pre", DenseLayer(n_features, 2, activation="tanh")),
             PipelineStage(
-                QuantumLayer(n_qubits=2, n_layers=1), name="q", **quantum_stage
+                QuantumLayer(n_qubits=2, n_layers=1, **circuit),
+                name="q",
+                trainable=trainable,
+                passthrough=passthrough,
             ),
-            ("head", DenseClassifier(4 if quantum_stage.get("passthrough") else 2)),
+            ("head", DenseClassifier(4 if passthrough else 2)),
         ],
         fit_mode="joint",
     )
@@ -70,8 +82,6 @@ def _regression_data(n_samples=24, n_features=3):
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_regressor_head_makes_the_pipeline_a_regressor(backend):
     """No accuracy is scored and predictions are the head's raw output."""
-    from pyqit.models import VQCRegressor
-
     _require(backend)
     X, y = _regression_data()
     dm = DataModule(X, y, split=(0.5, 0.25, 0.25), batch_size=8, seed=0)
@@ -93,8 +103,6 @@ def test_a_regressor_head_makes_the_pipeline_a_regressor(backend):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_an_ensemble_of_regressors_predicts_the_mean_of_their_outputs(backend):
-    from pyqit.models import VQCRegressor
-
     _require(backend)
     X, y = _regression_data()
     pyqit.set_seed(0)
@@ -116,8 +124,6 @@ def test_an_ensemble_of_regressors_predicts_the_mean_of_their_outputs(backend):
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_bp_check_on_a_joint_hybrid_samples_its_quantum_stage(backend):
     """The floor comes from the circuit stage; dense weights are held, not drawn."""
-    from pyqit.utils.diagnostic import check_barren_plateau
-
     _require(backend)
     X, y = _data(n_features=3)
     dm = DataModule(X, y, split=(0.5, 0.25, 0.25), batch_size=8, seed=0)
@@ -140,7 +146,7 @@ def test_joint_hybrid_learns_and_trains_the_stage_before_a_frozen_circuit(backen
     pyqit.set_seed(0)
     X, y = _data(n_samples=40, n_features=3)
     pipe = _hybrid(trainable=False)
-    before = {name: _weights(stage.model) for name, stage in pipe.steps}
+    before = {name: _snapshot_weights(stage.model) for name, stage in pipe.steps}
     dm = DataModule(X, y, normalize="minmax", split=(0.8, 0.0, 0.2))
 
     history = Trainer(max_epochs=8, learning_rate=0.1, verbose=0, batch_size=40).fit(
@@ -215,13 +221,63 @@ def test_joint_gradient_is_the_same_under_autograd_and_torch():
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "build, n_shifted",
+    [
+        pytest.param(_dressed, 4 + 2, id="dressed"),
+        pytest.param(_reuploading, 12 - 3, id="reuploading"),
+        pytest.param(_hybrid, 6 + 2, id="angle-pipeline"),
+        pytest.param(partial(_hybrid, encoder=ZZFeatureMap), 6 + 6, id="zz-pipeline"),
+    ],
+)
+def test_parameter_shift_matches_backprop_when_the_circuit_input_is_trainable(
+    backend, build, n_shifted
+):
+    """Each row costs one circuit, plus two per trained angle.
+
+    The re-uploading circuit's last rotation on the unmeasured wire is not shifted.
+    """
+    _require(backend)
+    X, y = _data(n_samples=3, n_features=3)
+    models = []
+    for method in ("backprop", "parameter-shift"):
+        pyqit.set_seed(0)
+        models.append(build(diff_method=method))
+    device = next(q.device for q in map(_qnode_of, models[1]._qnodes.values()) if q)
+
+    with qml.Tracker(device) as tracker:
+        shifted = _mse_gradient(models[1], X, y)
+
+    np.testing.assert_allclose(shifted, _mse_gradient(models[0], X, y), atol=1e-10)
+    assert tracker.totals["executions"] == len(X) * (1 + 2 * n_shifted)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("build", [_dressed, _reuploading])
+def test_models_with_a_trainable_circuit_input_train_on_shots(backend, build):
+    """Hardware and shot-based simulators only offer parameter-shift."""
+    _require(backend)
+    X, y = _data(n_samples=12, n_features=3)
+    model = build(shots=200)
+    before = _snapshot_weights(model)
+
+    history = _trainer(check_bp=True, bp_samples=2).fit(
+        model, DataModule(X, y, split=(0.5, 0.25, 0.25), batch_size=4, seed=0)
+    )
+
+    assert np.isfinite(history.train_loss + history.val_loss).all()
+    after = _snapshot_weights(model)
+    assert all(not np.allclose(before[k], after[k]) for k in before)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_frozen_backbone_trains_only_the_head_then_predicts_raw_rows(backend):
     """The tutorial's flow: a multi-class backbone's outputs feed a binary head."""
     _require(backend)
     pyqit.set_seed(0)
     X, y = _data(n_features=3)
     backbone, head = _vqc(3, n_classes=3), _vqc(3)
-    backbone_before, head_before = _weights(backbone), _weights(head)
+    backbone_before, head_before = _snapshot_weights(backbone), _snapshot_weights(head)
     pipe = QuantumPipeline(
         [PipelineStage(backbone, trainable=False), PipelineStage(head)],
         fit_mode="frozen_backbone",
@@ -245,7 +301,7 @@ def test_sequential_greedy_trains_every_stage_except_frozen_ones(backend):
     pyqit.set_seed(0)
     X, y = _data()
     first, middle, last = _vqc(), _vqc(), _vqc()
-    before = [_weights(m) for m in (first, middle, last)]
+    before = [_snapshot_weights(m) for m in (first, middle, last)]
     pipe = QuantumPipeline(
         [
             PipelineStage(first),
@@ -412,7 +468,7 @@ def test_fine_tuning_a_clone_leaves_the_original_untouched(backend):
     X, y = _data()
     pipe = QuantumPipeline([_vqc(), _vqc()])
     _trainer().fit(pipe, DataModule(X, y))
-    fitted = [_weights(stage.model) for _, stage in pipe.steps]
+    fitted = [_snapshot_weights(stage.model) for _, stage in pipe.steps]
 
     clone = pipe.clone()
     _trainer().fit(clone, DataModule(X, y))
@@ -428,7 +484,7 @@ def test_learning_rate_per_group_moves_only_the_group_it_names(backend):
     pyqit.set_seed(0)
     X, y = _data(n_samples=16, n_features=3)
     pipe = _hybrid()
-    before = _weights(pipe)
+    before = _snapshot_weights(pipe)
     groups = pipe.weight_groups()
     assert {n: g["kind"] for n, g in groups.items()} == {
         "pre": "classical",
@@ -447,14 +503,9 @@ def test_learning_rate_per_group_moves_only_the_group_it_names(backend):
         batch_size=16,
     ).fit(pipe, DataModule(X, y, normalize="minmax", split=(0.8, 0.0, 0.2)))
 
-    after = _weights(pipe)
+    after = _snapshot_weights(pipe)
     assert all(np.allclose(before[k], after[k]) for k in keys["quantum"])
     assert all(not np.allclose(before[k], after[k]) for k in keys["classical"])
-
-
-def _sequences(n_samples=24, steps=3, n_features=2):
-    X = np.random.default_rng(0).random((n_samples, steps, n_features))
-    return X, (np.arange(n_samples) % 2).astype(float)
 
 
 def _fit_sequence_hybrid(backend):
@@ -468,8 +519,8 @@ def _fit_sequence_hybrid(backend):
         ],
         fit_mode="joint",
     )
-    before = _weights(pipe)
-    X, y = _sequences()
+    before = _snapshot_weights(pipe)
+    X, y = _rows((24, 3, 2))
     dm = DataModule(X, y, normalize="minmax", batch_size=8)
     history = Trainer(max_epochs=2, verbose=0).fit(pipe, dm)
     return pipe, before, history
@@ -480,7 +531,7 @@ def test_sequence_hybrid_trains_through_the_flatten(backend):
     """A dense stage sees (t, f); gradients cross the flatten into the circuit."""
     pipe, before, _ = _fit_sequence_hybrid(backend)
 
-    after = _weights(pipe)
+    after = _snapshot_weights(pipe)
     assert all(not np.allclose(before[k], after[k]) for k in before)
 
 
@@ -497,7 +548,7 @@ def test_sequence_hybrid_agrees_across_backends():
 def test_input_slice_selects_features_not_positions(backend, input_slice):
     """On (n, 2, 2) both axes fit, so slicing axis 1 would not raise."""
     _require(backend)
-    X, _ = _sequences(n_samples=4, steps=2)
+    X, _ = _rows((4, 2, 2))
     stage = DenseLayer(1, 1)
     seen = _record_inputs(stage)
     pipe = QuantumPipeline(
@@ -513,7 +564,7 @@ def test_input_slice_selects_features_not_positions(backend, input_slice):
 def test_passthrough_joins_on_the_feature_axis(backend):
     """With f == k, joining on axis 1 would double the time steps and not raise."""
     _require(backend)
-    X, _ = _sequences(n_samples=4)
+    X, _ = _rows((4, 3, 2))
     head = DenseLayer(4, 1)
     seen = _record_inputs(head)
     pipe = QuantumPipeline([PipelineStage(DenseLayer(2, 2), passthrough=True), head])

@@ -1,19 +1,12 @@
 import numpy as np
 import pytest
 
-import pyqit
 from pyqit.core.trainer import Trainer
 from pyqit.data.datamodule import DataModule
 from pyqit.tests._fixture_generators import BaseFixtureGenerator
 from pyqit.tests.scenarios import make_scenario
-from pyqit.utils.utils import _is_classifier
-
-
-def _extract_numpy(tensor):
-    """Helper to safely extract numpy arrays from either Pennylane or Torch tensors."""
-    if type(tensor).__module__.startswith("torch"):
-        return tensor.detach().cpu().numpy()
-    return np.asarray(tensor)
+from pyqit.tests.utils import BACKENDS, _require
+from pyqit.utils.utils import _is_classifier, _snapshot_weights, _to_numpy
 
 
 class TestAllModels(BaseFixtureGenerator):
@@ -45,7 +38,7 @@ class TestAllModels(BaseFixtureGenerator):
             split=split,
         )
 
-    @pytest.mark.parametrize("backend", ["pennylane", "torch"])
+    @pytest.mark.parametrize("backend", BACKENDS)
     def test_basic_trainer_flow(
         self, object_instance, trainer_kwargs, scenario, backend
     ):
@@ -53,11 +46,7 @@ class TestAllModels(BaseFixtureGenerator):
         Verifies the foundational architecture:
         DataModule feeds Trainer -> Trainer updates Model -> Trainer predicts.
         """
-        if backend == "torch":
-            pytest.importorskip("torch")
-            pytest.importorskip("lightning")
-
-        pyqit.set_backend(backend)
+        _require(backend)
 
         model = object_instance.clone()
         trainer_args = {
@@ -72,13 +61,12 @@ class TestAllModels(BaseFixtureGenerator):
         dm = DataModule(data["X"], data["y"], batch_size=8, split=(0.6, 0.2, 0.2))
         trainer = Trainer(**trainer_args)
 
-        weight_keys = list(model.weights.keys())
-        initial_weights = [_extract_numpy(model.weights[k]).copy() for k in weight_keys]
+        initial_weights = _snapshot_weights(model)
 
         trainer.fit(model, datamodule=dm)
 
-        for k, initial_w in zip(weight_keys, initial_weights):
-            current_w = _extract_numpy(model.weights[k])
+        for k, initial_w in initial_weights.items():
+            current_w = _to_numpy(model.weights[k])
             assert not np.allclose(
                 initial_w, current_w
             ), f"Weights for '{k}' did not update during {backend} fit."
@@ -94,7 +82,7 @@ class TestAllModels(BaseFixtureGenerator):
         else:
             assert np.issubdtype(preds.dtype, np.floating)
 
-    @pytest.mark.parametrize("backend", ["pennylane", "torch"])
+    @pytest.mark.parametrize("backend", BACKENDS)
     def test_checkpointing(
         self, object_instance, trainer_kwargs, backend, tmp_path, monkeypatch
     ):
@@ -102,11 +90,7 @@ class TestAllModels(BaseFixtureGenerator):
         Verifies that both backends successfully save model checkpoints to disk
         when enable_checkpointing=True, without crashing the test suite.
         """
-        if backend == "torch":
-            pytest.importorskip("torch")
-            pytest.importorskip("lightning")
-
-        pyqit.set_backend(backend)
+        _require(backend)
 
         monkeypatch.chdir(tmp_path)
 
@@ -141,9 +125,7 @@ class TestAllModels(BaseFixtureGenerator):
         )
         for key, value in saved.items():
             np.testing.assert_allclose(
-                np.asarray(model.weights[key].detach().cpu())
-                if backend == "torch"
-                else np.asarray(model.weights[key]),
+                _to_numpy(model.weights[key]),
                 np.asarray(value),
                 err_msg=f"model weights '{key}' differ from the saved checkpoint",
             )

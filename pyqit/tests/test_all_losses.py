@@ -1,6 +1,5 @@
 import numpy as np
 import pytest
-from skbase.utils.dependencies import _check_soft_dependencies
 
 from pyqit.tests._fixture_generators import BaseFixtureGenerator
 
@@ -38,10 +37,7 @@ class TestAllLosses(BaseFixtureGenerator):
         cls = type(object_instance)
         if "torch" not in cls.get_class_tag("backends"):
             pytest.skip(f"{cls.__name__} does not declare torch support")
-        if not _check_soft_dependencies("torch", severity="none"):
-            pytest.skip("PyTorch is not installed.")
-
-        import torch
+        torch = pytest.importorskip("torch")
 
         preds, targets = _sample_batch(cls)
         pl_value = float(cls(backend="pennylane")(preds, targets))

@@ -142,6 +142,12 @@ summary next to the device. ``diff_method=`` names one instead; forcing
 ``"parameter-shift"`` on a simulator rehearses a hardware run's gradient cost,
 and ``check_bp`` then counts the executions it takes.
 
+Parameter-shift also shifts every circuit angle that depends on a trained weight.
+A dense layer in front of the circuit adds its angles to ``n_params``, and
+``DataReuploadingClassifier`` counts rotation angles instead of weights. The
+simulator counts one execution per row of the batch, so multiply by the batch
+size to compare with ``qml.Tracker``.
+
 .. code-block:: python
 
    model = VQCClassifier(n_qubits=4, device="qiskit.aer", shots=1024)

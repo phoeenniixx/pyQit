@@ -12,9 +12,15 @@ from pyqit.core.trainer import Trainer, TrainingHistory
 from pyqit.data.datamodule import DataModule
 from pyqit.models.classification.vqc import VQCClassifier
 from pyqit.tests.scenarios import make_scenario
-from pyqit.utils.utils import _hard_labels, _restore_weights
+from pyqit.tests.utils import BACKENDS, _as_input, _mse_gradient, _require
+from pyqit.utils.diagnostic import check_barren_plateau
+from pyqit.utils.utils import (
+    _hard_labels,
+    _restore_weights,
+    _snapshot_weights,
+    _to_numpy,
+)
 
-BACKENDS = ["pennylane", "torch"]
 _needs_lightning_binary = pytest.mark.skipif(
     importlib.util.find_spec("pennylane_lightning.lightning_qubit_ops") is None,
     reason="pennylane-lightning ships no compiled wheel for this Python",
@@ -26,13 +32,6 @@ SIMULATORS = [
     "reference.qubit",
 ]
 QISKIT_SIMULATORS = ["qiskit.aer", "qiskit.basicsim"]
-
-
-def _require(backend):
-    if backend == "torch":
-        pytest.importorskip("torch")
-        pytest.importorskip("lightning")
-    pyqit.set_backend(backend)
 
 
 def _model(n_qubits=3, n_layers=1, **kwargs):
@@ -49,45 +48,6 @@ def _dm(n_qubits=3, n_samples=16, batch_size=8, split=(0.6, 0.2, 0.2), **kwargs)
     )
 
 
-def _to_numpy(value):
-    if type(value).__module__.startswith("torch"):
-        return value.detach().cpu().numpy()
-    return np.asarray(value)
-
-
-def _mse_gradient(model, X, y):
-    """Flat MSE gradient of ``model`` at its current weights, either backend."""
-    from pyqit.core.losses import get_loss_fn
-
-    if any(type(w).__module__.startswith("torch") for w in model.weights.values()):
-        import torch
-
-        for param in model.weights.values():
-            param.grad = None
-        loss = get_loss_fn("mse", backend="torch")
-        loss(model.forward(torch.as_tensor(X)), torch.as_tensor(y)).backward()
-        return np.concatenate(
-            [_to_numpy(p.grad).ravel() for p in model.weights.values()]
-        )
-
-    import pennylane as qml
-    import pennylane.numpy as pnp
-
-    loss = get_loss_fn("mse", backend="pennylane")
-    keys = list(model.weights)
-
-    def cost(*weights):
-        preds = model.forward(
-            pnp.array(X, requires_grad=False), **dict(zip(keys, weights))
-        )
-        return loss(preds, pnp.array(y, requires_grad=False))
-
-    grads = qml.grad(cost)(
-        *[pnp.array(model.weights[k], requires_grad=True) for k in keys]
-    )
-    return np.concatenate([np.asarray(g).ravel() for g in grads])
-
-
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_reported_loss_is_the_mean_over_rows_when_the_last_batch_is_short(backend):
     """13 test rows in batches of 8 and 5; a mean of batch means would be off."""
@@ -96,13 +56,8 @@ def test_reported_loss_is_the_mean_over_rows_when_the_last_batch_is_short(backen
     dm = _dm(n_samples=26, split=(0.5, 0.0, 0.5))
     trainer = Trainer(max_epochs=1, verbose=0, batch_size=8)
     trainer.fit(model, dm)
-    X = dm.X_test
-    if backend == "torch":
-        import torch
 
-        X = torch.as_tensor(X, dtype=torch.float32)
-
-    probs = _to_numpy(model.forward(X))
+    probs = _to_numpy(model.forward(_as_input(dm.X_test, backend)))
 
     assert trainer.test(model, dm)["test_loss"] == pytest.approx(
         np.mean((probs - dm.y_test.ravel()) ** 2), rel=1e-5
@@ -342,8 +297,6 @@ def test_resuming_from_a_checkpoint_continues_the_run(backend, tmp_path):
 def test_a_checkpoint_from_the_other_backend_restores_all_but_the_optimizer(
     tmp_path,
 ):
-    from pyqit.utils.utils import _snapshot_weights
-
     pytest.importorskip("torch")
     _require("pennylane")
     saving = ModelCheckpoint(dirpath=str(tmp_path), save_best=False, save_last=True)
@@ -412,8 +365,7 @@ def test_train_accuracy_costs_no_extra_circuit_pass(monkeypatch):
 def test_finite_shots_train_at_the_default_batch_size(backend, device):
     """float32 torch inputs failed PennyLane's 1e-7 sampling check past ~8 rows."""
     _require(backend)
-    pyqit.set_seed(42)
-    model = VQCClassifier(n_qubits=3, n_layers=1, device=device, shots=100)
+    model = _model(device=device, shots=100)
 
     history = Trainer(max_epochs=1, batch_size=32, verbose=0).fit(
         model, _dm(n_samples=64)
@@ -428,9 +380,7 @@ def test_every_analytic_simulator_gives_the_same_loss_curve(backend, device):
     """From the same starting weights, only how gradients are computed changes."""
     _require(backend)
     reference, candidate = _model(), _model(device=device)
-    _restore_weights(
-        candidate, {k: np.array(_to_numpy(v)) for k, v in reference.weights.items()}
-    )
+    _restore_weights(candidate, _snapshot_weights(reference))
 
     curves = [
         Trainer(max_epochs=2, verbose=0).fit(model, _dm())
@@ -471,8 +421,6 @@ def test_resolved_diff_method_follows_the_device_and_shots(
 )
 def test_bp_check_reports_its_circuit_executions(backend, device, per_sample):
     """One execution per gradient under backprop; 1 + 2 per parameter otherwise."""
-    from pyqit.utils.diagnostic import check_barren_plateau
-
     _require(backend)
     model = _model(device=device)
     dm = _dm().setup(n_qubits=3, encoder=type(model.embedding_obj))
@@ -492,16 +440,10 @@ def test_qiskit_simulators_train_and_agree_with_default_qubit_within_shot_noise(
     pytest.importorskip("pennylane_qiskit")
     _require(backend)
     reference, candidate = _model(), _model(device=device, shots=4000)
-    _restore_weights(
-        candidate, {k: np.array(_to_numpy(v)) for k, v in reference.weights.items()}
-    )
+    _restore_weights(candidate, _snapshot_weights(reference))
     dm = _dm().setup(n_qubits=3, encoder=type(reference.embedding_obj))
     X, y = dm.X_train[:4], dm.y_train[:4].astype(np.float64)
-    X_in = X
-    if backend == "torch":
-        import torch
-
-        X_in = torch.as_tensor(X)
+    X_in = _as_input(X, backend)
 
     np.testing.assert_allclose(
         _to_numpy(candidate.forward(X_in)),
@@ -519,11 +461,7 @@ def test_qiskit_simulators_train_and_agree_with_default_qubit_within_shot_noise(
 def test_device_kwargs_reach_the_device_and_survive_clone(backend):
     """A device seed fixes the shot noise, so only it can tell the runs apart."""
     _require(backend)
-    X = _dm().setup(n_qubits=3).X_train[:4]
-    if backend == "torch":
-        import torch
-
-        X = torch.as_tensor(X)
+    X = _as_input(_dm().setup(n_qubits=3).X_train[:4], backend)
 
     def sampled(seed):
         model = _model(shots=100, device_kwargs={"seed": seed}).clone()
@@ -551,7 +489,6 @@ def test_same_seed_gives_the_same_starting_weights_on_every_simulator(backend, d
 def test_bp_check_holds_a_regressors_scale_head_at_its_current_value(backend):
     """A randomised affine head would scale every circuit gradient by a random draw."""
     from pyqit.models import VQCRegressor
-    from pyqit.utils.diagnostic import check_barren_plateau
 
     _require(backend)
     results = {}
@@ -572,8 +509,6 @@ def test_bp_check_holds_a_regressors_scale_head_at_its_current_value(backend):
 
 def test_bp_check_on_torch_agrees_with_pennylane():
     """Torch sums into ``.grad``; a sample must not see the previous samples' sums."""
-    from pyqit.utils.diagnostic import check_barren_plateau
-
     variance = {}
     for backend in BACKENDS:
         _require(backend)
@@ -590,8 +525,6 @@ def test_bp_check_on_torch_agrees_with_pennylane():
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_bp_check_samples_every_layer_of_a_deep_circuit(backend):
     """A single weight tensor's gradient is an array, not a tuple of one."""
-    from pyqit.utils.diagnostic import check_barren_plateau
-
     _require(backend)
     model = _model(n_layers=3)
     dm = _dm().setup(n_qubits=3, encoder=type(model.embedding_obj))
@@ -604,8 +537,6 @@ def test_bp_check_samples_every_layer_of_a_deep_circuit(backend):
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_bp_check_reports_weights_that_cannot_reach_the_measured_wire(backend):
     """One SEL layer read on wire 0: wire 0's rotation and every final RZ are dead."""
-    from pyqit.utils.diagnostic import check_barren_plateau
-
     _require(backend)
     model = _model(n_qubits=4)
     dm = _dm(n_qubits=4).setup(n_qubits=4, encoder=type(model.embedding_obj))
@@ -626,11 +557,9 @@ def test_learning_rate_naming_a_group_the_model_lacks_raises():
 
 def test_parameter_shift_can_be_forced_to_rehearse_a_hardware_run():
     """Naming diff_method is reported back and priced by the diagnostic."""
-    from pyqit.utils.diagnostic import check_barren_plateau
-
     _require("pennylane")
     dm = _dm(n_qubits=2)
-    model = VQCClassifier(n_qubits=2, n_layers=1, diff_method="parameter-shift")
+    model = _model(n_qubits=2, diff_method="parameter-shift")
     dm.setup(encoder=model.embedding_obj, n_qubits=2)
     n_params = sum(np.asarray(w).size for w in model.weights.values())
 

@@ -1,7 +1,6 @@
 import pennylane as qml
 from pennylane import numpy as np
 import pytest
-from skbase.utils.dependencies import _check_soft_dependencies
 
 from pyqit.tests._fixture_generators import BaseFixtureGenerator
 
@@ -44,11 +43,7 @@ class TestAllAnsatz(BaseFixtureGenerator):
 
     def test_build_circuit_execution_torch(self, object_instance):
         """Verifies circuit builds successfully with PyTorch tensors and interface."""
-
-        if not _check_soft_dependencies("torch", severity="none"):
-            pytest.skip("PyTorch is not installed. Skipping torch execution test.")
-
-        import torch
+        torch = pytest.importorskip("torch")
 
         shapes = object_instance.get_weight_shapes()
         dummy_weights = {

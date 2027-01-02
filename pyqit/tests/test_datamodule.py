@@ -9,31 +9,14 @@ from pyqit.core.embeddings import AmplitudeEmbedding, AngleEmbedding
 from pyqit.core.trainer import Trainer
 from pyqit.data.datamodule import DataModule
 from pyqit.models.classification.vqc import VQCClassifier
-from pyqit.tests.scenarios import make_scenario
-from pyqit.tests.test_trainer import BACKENDS, _require, _to_numpy
+from pyqit.tests.utils import BACKENDS, _data, _record_inputs, _require, _rows
 from pyqit.utils.diagnostic import check_barren_plateau
+from pyqit.utils.utils import _to_numpy
 
 
-def _data(n_samples=12, n_features=2):
-    scenario = make_scenario(n_samples=n_samples, n_features=n_features, seed=0)
-    return scenario["X"], scenario["y"]
-
-
-def _model():
+def _model(n_qubits=2, **kwargs):
     pyqit.set_seed(0)
-    return VQCClassifier(n_qubits=2, n_layers=1)
-
-
-def _record_inputs(model):
-    """Keep a copy of every batch ``model.forward`` is handed."""
-    seen, forward = [], model.forward
-
-    def recording(X, **kwargs):
-        seen.append(np.array(_to_numpy(X)))
-        return forward(X, **kwargs)
-
-    model.forward = recording
-    return seen
+    return VQCClassifier(n_qubits=n_qubits, n_layers=1, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -250,11 +233,6 @@ def test_csv_label_column_in_the_middle_does_not_leak_into_features(tmp_path):
     np.testing.assert_array_equal(dm.y_raw, df["label"].to_numpy())
 
 
-def _rows(shape, seed=0):
-    rng = np.random.default_rng(seed)
-    return rng.random(shape), (np.arange(shape[0]) % 2).astype(float)
-
-
 @pytest.mark.parametrize(
     "shape", [(30, 3, 2), (30, 2, 3, 2)], ids=["sequence", "image"]
 )
@@ -294,8 +272,7 @@ def test_embedding_reads_images_flattened(backend):
     """Twenty 4x4 images used to reach the circuit padded to (n, 16, 4)."""
     _require(backend)
     X, y = _rows((20, 4, 4))
-    pyqit.set_seed(0)
-    model = VQCClassifier(n_qubits=4, n_layers=1, encoder=AmplitudeEmbedding)
+    model = _model(n_qubits=4, encoder=AmplitudeEmbedding)
     seen = _record_inputs(model)
     settings = {"split": (1.0, 0.0, 0.0), "batch_size": 20, "shuffle": False}
 
@@ -409,10 +386,7 @@ def test_state_rows_predict_like_the_features_that_prepared_them(backend):
     """The imaginary part used to be cast away, leaving a sub-normalized state."""
     _require(backend)
     X, y = _data()
-    pyqit.set_seed(0)
-    from_features = VQCClassifier(n_qubits=2, n_layers=1)
-    pyqit.set_seed(0)
-    from_states = VQCClassifier(n_qubits=2, n_layers=1, encoder=AmplitudeEmbedding)
+    from_features, from_states = _model(), _model(encoder=AmplitudeEmbedding)
     expected, got = _record_outputs(from_features), _record_outputs(from_states)
 
     Trainer(verbose=0).predict(from_features, DataModule(X, y))
@@ -430,8 +404,7 @@ def test_bp_check_on_state_rows_matches_the_features_that_prepared_them(backend)
     X, y = _data()
     variance = {}
     for encoder, rows in [(AngleEmbedding, X), (AmplitudeEmbedding, _angle_states(X))]:
-        pyqit.set_seed(0)
-        model = VQCClassifier(n_qubits=2, n_layers=1, encoder=encoder)
+        model = _model(encoder=encoder)
         dm = DataModule(rows, y).setup(n_qubits=2, encoder=encoder)
         pyqit.set_seed(1)
         variance[encoder] = check_barren_plateau(
@@ -452,7 +425,7 @@ def test_a_second_model_on_one_datamodule_gets_its_own_prescaling(backend):
     Trainer(max_epochs=1, verbose=0).fit(_model(), dm)
     test_rows = dm.X_test / np.pi
 
-    amplitude = VQCClassifier(n_qubits=2, n_layers=1, encoder=AmplitudeEmbedding)
+    amplitude = _model(encoder=AmplitudeEmbedding)
     seen = _record_inputs(amplitude)
     Trainer(max_epochs=1, verbose=0).fit(amplitude, dm)
 
